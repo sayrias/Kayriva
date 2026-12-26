@@ -1,0 +1,13 @@
+[package]
+name = "kayriva-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kayriva-core = { path = "../kayriva-core" }
+iced = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+reqwest = { workspace = true }

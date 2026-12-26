@@ -1,12 +1,12 @@
 # Model kataloğu araştırması ve indirme dayanıklılığı
 
-Kontrol tarihi: **2 Kasım 2026**. Bu belge katalog bakımının kapsamını ve sınırlarını kaydeder.
+Kontrol tarihi: **4 Kasım 2026**. Önceki kayıtlar 2 Kasım, yüksek kapasiteli yeni kayıtlar 4 Kasım tarihinde doğrulandı. Bu belge katalog bakımının kapsamını ve sınırlarını kaydeder.
 
 ## Doğrulanan durum
 
 Önceki 23 kaydın tamamının deposu ve tam GGUF dosya adı Hugging Face model API'sinde bulundu. Silinmiş bir eski katalog bağlantısı bu kontrolde doğrulanmadı. Bu nedenle kullanıcıya yaşadığı sorunun kesin olarak “silinmiş link” olduğu söylenmez. Ağ/proxy/TLS kesintisi, eski devam manifesti, seçici filtresi veya dosyanın henüz tamamen indirilmemiş olması ayrı olasılıklardır.
 
-Katalog **141 sürüm, 71 model ailesi, 18 marka** içeriyor. Önceki 51 kayıt korunarak 32 yeni aileden 90 sürüm eklendi; NVIDIA için 12 aile ve 32 sürüm bulunuyor. Bütün kayıtların dosya bayt boyutu, LFS SHA-256 değeri ve depo commit kimliği API yanıtından alındı; boyutlar tahmin değildir. Bu, modelin cihazda çalışmasının veya araç/görsel kalitesinin ölçüldüğü anlamına gelmez. Model ağırlıkları indirilmedi. Kullanıcının mevcut dosyaları değiştirilmedi.
+Katalog **183 sürüm, 84 model ailesi, 18 marka** içeriyor. Önceki 141 kayıt aynen korundu; 70B–141B aralığındaki 13 aileden 42 sürüm eklendi. NVIDIA için toplam 13 aile ve 35 sürüm bulunuyor. [Yüksek kapasiteli model araştırması](model-catalog-high-capacity.md) doğrulama kaynaklarını ve tek parça indirme sınırını açıklar. Bütün kayıtların dosya bayt boyutu, LFS SHA-256 değeri ve depo commit kimliği API yanıtından alındı; boyutlar tahmin değildir. Bu, modelin cihazda çalışmasının veya araç/görsel kalitesinin ölçüldüğü anlamına gelmez. Model ağırlıkları indirilmedi. Kullanıcının mevcut dosyaları değiştirilmedi.
 
 ## Bir bağlantının ömür boyu bozulmaması mümkün mü?
 
@@ -57,21 +57,21 @@ Asıl yayıncı örnekleri: [NVIDIA Nano 4B](https://huggingface.co/nvidia/NVIDI
 | 01.AI | 3 | 9 |
 | Allen AI | 2 | 6 |
 | ByteDance | 1 | 3 |
-| Cohere | 2 | 6 |
-| DeepSeek | 3 | 3 |
+| Cohere | 3 | 9 |
+| DeepSeek | 4 | 7 |
 | Google | 3 | 4 |
 | Hugging Face | 2 | 4 |
 | IBM | 2 | 6 |
 | InternLM | 2 | 6 |
 | Liquid AI | 5 | 15 |
-| Meta | 2 | 2 |
+| Meta | 4 | 10 |
 | Microsoft | 1 | 1 |
-| Mistral | 2 | 4 |
-| NVIDIA | 12 | 32 |
-| OpenAI | 1 | 1 |
+| Mistral | 4 | 9 |
+| NVIDIA | 13 | 35 |
+| OpenAI | 2 | 2 |
 | OpenBMB | 1 | 1 |
-| Qwen | 26 | 37 |
-| Z.ai | 1 | 1 |
+| Qwen | 30 | 52 |
+| Z.ai | 2 | 4 |
 
 ## Doğrulanmış dosyalar
 
@@ -220,6 +220,48 @@ Baytlar yayıncının metadata yanıtındaki kesin boyuttur; tabloda ondalık GB
 | Seed OSS · 36B | Q4_K_M | 21.762 | [Doğrulanan dosya](https://huggingface.co/unsloth/Seed-OSS-36B-Instruct-GGUF/blob/6403aa019fffb2d698433e3aed271d8962e28a58/Seed-OSS-36B-Instruct-Q4_K_M.gguf) |
 | Seed OSS · 36B | Q5_K_M | 25.594 | [Doğrulanan dosya](https://huggingface.co/unsloth/Seed-OSS-36B-Instruct-GGUF/blob/6403aa019fffb2d698433e3aed271d8962e28a58/Seed-OSS-36B-Instruct-Q5_K_M.gguf) |
 | Seed OSS · 36B | Q8_0 | 38.421 | [Doğrulanan dosya](https://huggingface.co/unsloth/Seed-OSS-36B-Instruct-GGUF/blob/6403aa019fffb2d698433e3aed271d8962e28a58/Seed-OSS-36B-Instruct-Q8_0.gguf) |
+| Llama 3.3 · 70B Instruct | UD-IQ2_XXS | 19.431 | [Doğrulanan dosya](https://huggingface.co/unsloth/Llama-3.3-70B-Instruct-GGUF/blob/8f14c5c5d06fca109ff16f94496147a8479711de/Llama-3.3-70B-Instruct-UD-IQ2_XXS.gguf) |
+| Llama 3.3 · 70B Instruct | Q3_K_M | 34.267 | [Doğrulanan dosya](https://huggingface.co/unsloth/Llama-3.3-70B-Instruct-GGUF/blob/8f14c5c5d06fca109ff16f94496147a8479711de/Llama-3.3-70B-Instruct-Q3_K_M.gguf) |
+| Llama 3.3 · 70B Instruct | IQ4_XS | 37.935 | [Doğrulanan dosya](https://huggingface.co/unsloth/Llama-3.3-70B-Instruct-GGUF/blob/8f14c5c5d06fca109ff16f94496147a8479711de/Llama-3.3-70B-Instruct-IQ4_XS.gguf) |
+| Llama 3.3 · 70B Instruct | Q4_K_M | 42.520 | [Doğrulanan dosya](https://huggingface.co/unsloth/Llama-3.3-70B-Instruct-GGUF/blob/8f14c5c5d06fca109ff16f94496147a8479711de/Llama-3.3-70B-Instruct-Q4_K_M.gguf) |
+| Llama 3.3 · 70B Instruct | Q5_K_M | 49.950 | [Doğrulanan dosya](https://huggingface.co/unsloth/Llama-3.3-70B-Instruct-GGUF/blob/8f14c5c5d06fca109ff16f94496147a8479711de/Llama-3.3-70B-Instruct-Q5_K_M.gguf) |
+| Llama 3.1 · 70B Instruct | IQ2_M | 24.119 | [Doğrulanan dosya](https://huggingface.co/bartowski/Meta-Llama-3.1-70B-Instruct-GGUF/blob/83fb6e83d0a8aada42d499259bc929d922e9a558/Meta-Llama-3.1-70B-Instruct-IQ2_M.gguf) |
+| Llama 3.1 · 70B Instruct | Q3_K_M | 34.267 | [Doğrulanan dosya](https://huggingface.co/bartowski/Meta-Llama-3.1-70B-Instruct-GGUF/blob/83fb6e83d0a8aada42d499259bc929d922e9a558/Meta-Llama-3.1-70B-Instruct-Q3_K_M.gguf) |
+| Llama 3.1 · 70B Instruct | Q4_K_M | 42.520 | [Doğrulanan dosya](https://huggingface.co/bartowski/Meta-Llama-3.1-70B-Instruct-GGUF/blob/83fb6e83d0a8aada42d499259bc929d922e9a558/Meta-Llama-3.1-70B-Instruct-Q4_K_M.gguf) |
+| Qwen2.5 · 72B Instruct | IQ2_M | 29.339 | [Doğrulanan dosya](https://huggingface.co/bartowski/Qwen2.5-72B-Instruct-GGUF/blob/d43fd973131bce821f41e2df3c78c6fe15c5627a/Qwen2.5-72B-Instruct-IQ2_M.gguf) |
+| Qwen2.5 · 72B Instruct | IQ3_M | 35.504 | [Doğrulanan dosya](https://huggingface.co/bartowski/Qwen2.5-72B-Instruct-GGUF/blob/d43fd973131bce821f41e2df3c78c6fe15c5627a/Qwen2.5-72B-Instruct-IQ3_M.gguf) |
+| Qwen2.5 · 72B Instruct | IQ4_XS | 39.709 | [Doğrulanan dosya](https://huggingface.co/bartowski/Qwen2.5-72B-Instruct-GGUF/blob/d43fd973131bce821f41e2df3c78c6fe15c5627a/Qwen2.5-72B-Instruct-IQ4_XS.gguf) |
+| Qwen2.5 · 72B Instruct | Q4_K_M | 47.416 | [Doğrulanan dosya](https://huggingface.co/bartowski/Qwen2.5-72B-Instruct-GGUF/blob/d43fd973131bce821f41e2df3c78c6fe15c5627a/Qwen2.5-72B-Instruct-Q4_K_M.gguf) |
+| Qwen3 Next · 80B-A3B Instruct | UD-IQ2_XXS | 26.211 | [Doğrulanan dosya](https://huggingface.co/unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF/blob/6688872b7a4e5eb8a121ceea08009530a024ba1d/Qwen3-Next-80B-A3B-Instruct-UD-IQ2_XXS.gguf) |
+| Qwen3 Next · 80B-A3B Instruct | UD-IQ3_XXS | 33.095 | [Doğrulanan dosya](https://huggingface.co/unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF/blob/6688872b7a4e5eb8a121ceea08009530a024ba1d/Qwen3-Next-80B-A3B-Instruct-UD-IQ3_XXS.gguf) |
+| Qwen3 Next · 80B-A3B Instruct | Q3_K_M | 38.300 | [Doğrulanan dosya](https://huggingface.co/unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF/blob/6688872b7a4e5eb8a121ceea08009530a024ba1d/Qwen3-Next-80B-A3B-Instruct-Q3_K_M.gguf) |
+| Qwen3 Next · 80B-A3B Instruct | Q4_K_M | 48.506 | [Doğrulanan dosya](https://huggingface.co/unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF/blob/6688872b7a4e5eb8a121ceea08009530a024ba1d/Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf) |
+| Qwen3 Next · 80B-A3B Thinking | UD-IQ2_XXS | 26.211 | [Doğrulanan dosya](https://huggingface.co/unsloth/Qwen3-Next-80B-A3B-Thinking-GGUF/blob/6e6e89e27c5a838dba47ba7b14501183b3d76e10/Qwen3-Next-80B-A3B-Thinking-UD-IQ2_XXS.gguf) |
+| Qwen3 Next · 80B-A3B Thinking | UD-IQ3_XXS | 32.960 | [Doğrulanan dosya](https://huggingface.co/unsloth/Qwen3-Next-80B-A3B-Thinking-GGUF/blob/6e6e89e27c5a838dba47ba7b14501183b3d76e10/Qwen3-Next-80B-A3B-Thinking-UD-IQ3_XXS.gguf) |
+| Qwen3 Next · 80B-A3B Thinking | Q3_K_M | 38.300 | [Doğrulanan dosya](https://huggingface.co/unsloth/Qwen3-Next-80B-A3B-Thinking-GGUF/blob/6e6e89e27c5a838dba47ba7b14501183b3d76e10/Qwen3-Next-80B-A3B-Thinking-Q3_K_M.gguf) |
+| Qwen3 Next · 80B-A3B Thinking | Q4_K_M | 48.506 | [Doğrulanan dosya](https://huggingface.co/unsloth/Qwen3-Next-80B-A3B-Thinking-GGUF/blob/6e6e89e27c5a838dba47ba7b14501183b3d76e10/Qwen3-Next-80B-A3B-Thinking-Q4_K_M.gguf) |
+| gpt-oss · 120B | MXFP4 | 63.387 | [Doğrulanan dosya](https://huggingface.co/ggml-org/gpt-oss-120b-GGUF/blob/7200b74bea78b0a2964ef9f3897eefa401e890ff/gpt-oss-120b-MXFP4.gguf) |
+| Command R+ 08-2024 · 104B | IQ2_M | 36.039 | [Doğrulanan dosya](https://huggingface.co/bartowski/c4ai-command-r-plus-08-2024-GGUF/blob/4cb2af9f9be9b2753915e67aa8d658cd031b8a21/c4ai-command-r-plus-08-2024-IQ2_M.gguf) |
+| Command R+ 08-2024 · 104B | IQ3_XXS | 40.659 | [Doğrulanan dosya](https://huggingface.co/bartowski/c4ai-command-r-plus-08-2024-GGUF/blob/4cb2af9f9be9b2753915e67aa8d658cd031b8a21/c4ai-command-r-plus-08-2024-IQ3_XXS.gguf) |
+| Command R+ 08-2024 · 104B | Q3_K_S | 45.852 | [Doğrulanan dosya](https://huggingface.co/bartowski/c4ai-command-r-plus-08-2024-GGUF/blob/4cb2af9f9be9b2753915e67aa8d658cd031b8a21/c4ai-command-r-plus-08-2024-Q3_K_S.gguf) |
+| Mistral Large 2407 · 123B | IQ2_M | 41.620 | [Doğrulanan dosya](https://huggingface.co/bartowski/Mistral-Large-Instruct-2407-GGUF/blob/948e70cf583002c3b3218d88be46fcb960b7d661/Mistral-Large-Instruct-2407-IQ2_M.gguf) |
+| Mistral Large 2407 · 123B | IQ3_XXS | 47.009 | [Doğrulanan dosya](https://huggingface.co/bartowski/Mistral-Large-Instruct-2407-GGUF/blob/948e70cf583002c3b3218d88be46fcb960b7d661/Mistral-Large-Instruct-2407-IQ3_XXS.gguf) |
+| Mistral Large 2407 · 123B | Q2_K | 45.196 | [Doğrulanan dosya](https://huggingface.co/bartowski/Mistral-Large-Instruct-2407-GGUF/blob/948e70cf583002c3b3218d88be46fcb960b7d661/Mistral-Large-Instruct-2407-Q2_K.gguf) |
+| DeepSeek R1 Distill Llama · 70B | UD-IQ2_M | 24.369 | [Doğrulanan dosya](https://huggingface.co/unsloth/DeepSeek-R1-Distill-Llama-70B-GGUF/blob/732dd974083ea5877d7b6d788b36fe7c2e5eab36/DeepSeek-R1-Distill-Llama-70B-UD-IQ2_M.gguf) |
+| DeepSeek R1 Distill Llama · 70B | Q3_K_M | 34.267 | [Doğrulanan dosya](https://huggingface.co/unsloth/DeepSeek-R1-Distill-Llama-70B-GGUF/blob/732dd974083ea5877d7b6d788b36fe7c2e5eab36/DeepSeek-R1-Distill-Llama-70B-Q3_K_M.gguf) |
+| DeepSeek R1 Distill Llama · 70B | Q4_K_M | 42.520 | [Doğrulanan dosya](https://huggingface.co/unsloth/DeepSeek-R1-Distill-Llama-70B-GGUF/blob/732dd974083ea5877d7b6d788b36fe7c2e5eab36/DeepSeek-R1-Distill-Llama-70B-Q4_K_M.gguf) |
+| DeepSeek R1 Distill Llama · 70B | Q5_K_M | 49.950 | [Doğrulanan dosya](https://huggingface.co/unsloth/DeepSeek-R1-Distill-Llama-70B-GGUF/blob/732dd974083ea5877d7b6d788b36fe7c2e5eab36/DeepSeek-R1-Distill-Llama-70B-Q5_K_M.gguf) |
+| GLM 4.5 Air · 106B-A12B | UD-IQ1_M | 40.062 | [Doğrulanan dosya](https://huggingface.co/unsloth/GLM-4.5-Air-GGUF/blob/506d64aa8c5cfe9dbbf00bc7a15739438f83204d/GLM-4.5-Air-UD-IQ1_M.gguf) |
+| GLM 4.5 Air · 106B-A12B | UD-IQ2_M | 44.389 | [Doğrulanan dosya](https://huggingface.co/unsloth/GLM-4.5-Air-GGUF/blob/506d64aa8c5cfe9dbbf00bc7a15739438f83204d/GLM-4.5-Air-UD-IQ2_M.gguf) |
+| GLM 4.5 Air · 106B-A12B | Q2_K | 45.322 | [Doğrulanan dosya](https://huggingface.co/unsloth/GLM-4.5-Air-GGUF/blob/506d64aa8c5cfe9dbbf00bc7a15739438f83204d/GLM-4.5-Air-Q2_K.gguf) |
+| Qwen3.5 · 122B-A10B | UD-IQ2_M | 39.149 | [Doğrulanan dosya](https://huggingface.co/unsloth/Qwen3.5-122B-A10B-GGUF/blob/51eab4d59d53f573fb9206cb3ce613f1d0aa392b/Qwen3.5-122B-A10B-UD-IQ2_M.gguf) |
+| Qwen3.5 · 122B-A10B | UD-IQ3_XXS | 44.745 | [Doğrulanan dosya](https://huggingface.co/unsloth/Qwen3.5-122B-A10B-GGUF/blob/51eab4d59d53f573fb9206cb3ce613f1d0aa392b/Qwen3.5-122B-A10B-UD-IQ3_XXS.gguf) |
+| Qwen3.5 · 122B-A10B | UD-IQ3_S | 46.557 | [Doğrulanan dosya](https://huggingface.co/unsloth/Qwen3.5-122B-A10B-GGUF/blob/51eab4d59d53f573fb9206cb3ce613f1d0aa392b/Qwen3.5-122B-A10B-UD-IQ3_S.gguf) |
+| Nemotron 3.5 Bolt · 74B-A9B | UD-IQ2_M | 24.607 | [Doğrulanan dosya](https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-GGUF/blob/34841e360524d421c564cc3ed247aa04a865473b/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-UD-IQ2_M.gguf) |
+| Nemotron 3.5 Bolt · 74B-A9B | UD-IQ3_XXS | 31.561 | [Doğrulanan dosya](https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-GGUF/blob/34841e360524d421c564cc3ed247aa04a865473b/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-UD-IQ3_XXS.gguf) |
+| Nemotron 3.5 Bolt · 74B-A9B | UD-Q3_K_XL | 39.027 | [Doğrulanan dosya](https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-GGUF/blob/34841e360524d421c564cc3ed247aa04a865473b/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-UD-Q3_K_XL.gguf) |
+| Mixtral · 8×22B Instruct | IQ1_M | 32.737 | [Doğrulanan dosya](https://huggingface.co/MaziyarPanahi/Mixtral-8x22B-Instruct-v0.1-GGUF/blob/9f2f6c5ec37f9bce5f5f3a7ff07b11d573443e62/Mixtral-8x22B-Instruct-v0.1.IQ1_M.gguf) |
+| Mixtral · 8×22B Instruct | IQ1_S | 29.649 | [Doğrulanan dosya](https://huggingface.co/MaziyarPanahi/Mixtral-8x22B-Instruct-v0.1-GGUF/blob/9f2f6c5ec37f9bce5f5f3a7ff07b11d573443e62/Mixtral-8x22B-Instruct-v0.1.IQ1_S.gguf) |
 
 ## Yerel dosya ekleme
 

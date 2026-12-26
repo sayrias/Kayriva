@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Kayriva
+Comment=Local-first AI workspace
+Exec=kayriva %U
+Icon=io.github.sayrias.Kayriva
+Terminal=false
+Categories=Utility;
+StartupWMClass=io.github.sayrias.Kayriva

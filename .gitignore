@@ -13,6 +13,13 @@ engine/vendor/
 engine/build/
 dist/
 build/
+bin/
+kayriva-rs/target/
+legacy-python/build/
+legacy-python/dist/
+legacy-python/engine/bin/*
+!legacy-python/engine/bin/.gitkeep
+legacy-python/wiki-bundle*.json
 
 # Private tooling, notes and wiki import exports (not application source).
 /.local/
@@ -21,6 +28,10 @@ build/
 /.aws/
 /.impeccable/
 wiki-bundle*.json
+
+# Private project-agent guidance and working plan.
+/AGENTS.md
+/DEVELOPMENT_PLAN.md
 
 # Personal configuration, credentials and imported research (never distribution data).
 .env

@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libx11-dev libxcb1-dev libxkbcommon-dev libwayland-dev \
+            libasound2-dev pkg-config rpm dpkg desktop-file-utils \
+            gcc-mingw-w64-x86-64 nsis binutils-mingw-w64-x86-64
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kayriva-rs
+      - name: Run tests
+        working-directory: kayriva-rs
+        run: cargo test --workspace --quiet
+      - name: Build all packages
+        run: python3 packaging/build_release.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kayriva-dist
+          path: dist/*
+
+  publish:
+    needs: linux
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: kayriva-dist
+          path: dist
+      - name: Attach artifacts to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          NOTES="docs/releases/${TAG}.en.md"
+          if [ -f "$NOTES" ]; then
+            gh release create "$TAG" dist/* --title "Kayriva $TAG" --notes-file "$NOTES" --prerelease || \
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "Kayriva $TAG" --generate-notes --prerelease || \
+            gh release upload "$TAG" dist/* --clobber
+          fi

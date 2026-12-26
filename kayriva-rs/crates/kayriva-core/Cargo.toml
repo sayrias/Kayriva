@@ -1,0 +1,18 @@
+[package]
+name = "kayriva-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+thiserror = { workspace = true }
+reqwest = { workspace = true }
+futures-util = { workspace = true }
+rusqlite = { workspace = true }
+uuid = { workspace = true }
+flate2 = "1"
