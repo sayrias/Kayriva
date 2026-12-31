@@ -465,6 +465,92 @@ pub fn resolve_contextual_search_query(user_query: &str, prev_assistant: Option<
     trimmed.to_string()
 }
 
+/// Computes a simple deterministic relevance score for a search result against `query`.
+pub fn score_search_result(query: &str, r: &WebSearchResult) -> i32 {
+    let q_low = query.trim().to_lowercase().replace('\u{307}', "");
+    let title_low = r.title.to_lowercase().replace('\u{307}', "");
+    let snip_low = r.snippet.to_lowercase().replace('\u{307}', "");
+    let keywords: Vec<&str> = q_low
+        .split_whitespace()
+        .filter(|w| w.chars().count() >= 2)
+        .collect();
+    if keywords.is_empty() {
+        return 0;
+    }
+    let mut score = 0i32;
+    if !q_low.is_empty() && title_low.contains(&q_low) {
+        score += 10;
+    }
+    if !q_low.is_empty() && snip_low.contains(&q_low) {
+        score += 4;
+    }
+    for kw in &keywords {
+        if title_low.contains(kw) {
+            score += 5;
+        }
+        if snip_low.contains(kw) {
+            score += 2;
+        }
+    }
+    score
+}
+
+/// Ranks search results by relevance and drops unrelated zero-score hits when relevant hits exist.
+pub fn rank_and_filter_results(query: &str, results: Vec<WebSearchResult>) -> Vec<WebSearchResult> {
+    let mut scored: Vec<(i32, usize, WebSearchResult)> = results
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| (score_search_result(query, &r), i, r))
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let has_strong = scored.iter().any(|(s, _, _)| *s >= 5);
+    let has_any = scored.iter().any(|(s, _, _)| *s > 0);
+    scored
+        .into_iter()
+        .filter(|(s, _, _)| {
+            if has_strong {
+                *s >= 4
+            } else if has_any {
+                *s > 0
+            } else {
+                true
+            }
+        })
+        .map(|(_, _, r)| r)
+        .collect()
+}
+
+/// Chooses how many top-ranked pages to actually fetch instead of blindly reading `max_cap`.
+pub fn adaptive_page_fetch_count(
+    query: &str,
+    ranked_results: &[WebSearchResult],
+    max_cap: usize,
+) -> usize {
+    if ranked_results.is_empty() || max_cap == 0 {
+        return 0;
+    }
+    let word_count = query.split_whitespace().count();
+    let soft_cap = if word_count <= 2 {
+        3
+    } else if word_count <= 5 {
+        5
+    } else {
+        max_cap
+    };
+    let hard_cap = max_cap.min(soft_cap).min(ranked_results.len());
+    let top_score = score_search_result(query, &ranked_results[0]);
+    if top_score <= 0 {
+        return ranked_results.len().min(2).min(max_cap);
+    }
+    let threshold = (top_score / 2).max(2);
+    let relevant = ranked_results
+        .iter()
+        .take(hard_cap)
+        .take_while(|r| score_search_result(query, r) >= threshold)
+        .count();
+    relevant.max(1)
+}
+
 /// In-app sliding-window rate limiter for web page fetches (max 10 pages per 30 seconds).
 pub fn allow_page_fetch(timestamps: &mut Vec<std::time::Instant>, now: std::time::Instant) -> bool {
     let window = std::time::Duration::from_secs(30);
@@ -703,14 +789,21 @@ pub async fn search_web_with_provider(
         }
         "wikipedia" => {
             let mut wiki = search_wikipedia(client, "tr", clean, limit).await;
-            if wiki.is_empty() {
-                wiki = search_wikipedia(client, "en", clean, limit).await;
+            let tr_strong = wiki.iter().filter(|r| score_search_result(clean, r) >= 5).count();
+            if tr_strong < 2 {
+                let en = search_wikipedia(client, "en", clean, limit).await;
+                for item in en {
+                    if !wiki.iter().any(|r| r.url == item.url) {
+                        wiki.push(item);
+                    }
+                }
             }
-            if wiki.is_empty() {
+            let mut ranked = rank_and_filter_results(clean, wiki);
+            if ranked.is_empty() {
                 return Err("Wikipedia bu sorgu için sonuç döndürmedi.".to_string());
             }
-            wiki.truncate(limit);
-            return Ok(wiki);
+            ranked.truncate(limit);
+            return Ok(ranked);
         }
         "duckduckgo" => {
             let ddg = search_duckduckgo(client, clean, limit).await;
@@ -719,7 +812,9 @@ pub async fn search_web_with_provider(
                     "DuckDuckGo sonuç döndürmedi (bot doğrulaması veya boş yanıt).".to_string(),
                 );
             }
-            return Ok(ddg);
+            let mut ranked = rank_and_filter_results(clean, ddg);
+            ranked.truncate(limit);
+            return Ok(ranked);
         }
         _ => {
             if let Some(base) = searx_url.map(str::trim).filter(|s| !s.is_empty()) {
@@ -727,15 +822,24 @@ pub async fn search_web_with_provider(
             }
             let ddg = search_duckduckgo(client, clean, limit).await;
             if !ddg.is_empty() {
-                return Ok(ddg);
+                let mut ranked = rank_and_filter_results(clean, ddg);
+                ranked.truncate(limit);
+                return Ok(ranked);
             }
             let mut wiki = search_wikipedia(client, "tr", clean, limit).await;
-            if wiki.is_empty() {
-                wiki = search_wikipedia(client, "en", clean, limit).await;
+            let tr_strong = wiki.iter().filter(|r| score_search_result(clean, r) >= 5).count();
+            if tr_strong < 2 {
+                let en = search_wikipedia(client, "en", clean, limit).await;
+                for item in en {
+                    if !wiki.iter().any(|r| r.url == item.url) {
+                        wiki.push(item);
+                    }
+                }
             }
-            if !wiki.is_empty() {
-                wiki.truncate(limit);
-                return Ok(wiki);
+            let mut ranked = rank_and_filter_results(clean, wiki);
+            if !ranked.is_empty() {
+                ranked.truncate(limit);
+                return Ok(ranked);
             }
             Err(
                 "Arama sonucu alınamadı (DuckDuckGo ve Wikipedia boş döndü; Ayarlar → Temel'den başka motor veya API seçebilirsin)."

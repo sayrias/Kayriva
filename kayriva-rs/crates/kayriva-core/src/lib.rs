@@ -68,11 +68,12 @@ pub use updater::{
     UpdateCheckOutcome, UpdateReleaseInfo, DEFAULT_UPDATE_REPO,
 };
 pub use web_search::{
-    allow_page_fetch, extract_readable_html_text, fetch_page_text, format_web_context,
-    is_public_web_url, parse_brave_search_json, parse_duckduckgo_html, parse_tavily_search_json,
-    parse_wikipedia_search_json, refine_search_query, resolve_contextual_search_query,
-    resolve_page_fetch_limit, sanitize_planned_query, search_provider_needs_key,
-    search_web_real, search_web_with_provider, should_skip_web_search, WebSearchResult,
+    adaptive_page_fetch_count, allow_page_fetch, extract_readable_html_text, fetch_page_text,
+    format_web_context, is_public_web_url, parse_brave_search_json, parse_duckduckgo_html,
+    parse_tavily_search_json, parse_wikipedia_search_json, rank_and_filter_results,
+    refine_search_query, resolve_contextual_search_query, resolve_page_fetch_limit,
+    sanitize_planned_query, score_search_result, search_provider_needs_key, search_web_real,
+    search_web_with_provider, should_skip_web_search, WebSearchResult,
 };
 pub use workspace::{
     builtin_coding_tools_schema, capture_workspace_checkpoint, create_git_worktree, edit_text_file,
@@ -1619,6 +1620,31 @@ Başarılar!"#;
         assert!(out.contains("Rust güvenli ve hızlı"));
         assert!(!out.contains("\"wt\":"));
         assert!(!out.contains("İçeriğe atla"));
+    }
+
+    #[test]
+    fn relevance_ranking_drops_offtopic_hits_and_adapts_page_fetch_count() {
+        let hits = vec![
+            WebSearchResult {
+                title: "Arredamento Mimarlık".to_string(),
+                url: "https://tr.wikipedia.org/wiki/Arredamento".to_string(),
+                snippet: "Mimarlık dergisi.".to_string(),
+            },
+            WebSearchResult {
+                title: "Manifold".to_string(),
+                url: "https://en.wikipedia.org/wiki/Manifold".to_string(),
+                snippet: "In mathematics, a manifold is a topological space.".to_string(),
+            },
+            WebSearchResult {
+                title: "Riemannian manifold".to_string(),
+                url: "https://en.wikipedia.org/wiki/Riemannian_manifold".to_string(),
+                snippet: "A Riemannian manifold is a smooth manifold.".to_string(),
+            },
+        ];
+        let ranked = rank_and_filter_results("manifold", hits);
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].title, "Manifold");
+        assert_eq!(adaptive_page_fetch_count("manifold", &ranked, 10), 2);
     }
 
     #[test]

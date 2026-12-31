@@ -45,7 +45,8 @@ const EMBEDDED_SKILLS_CATALOG: &str = include_str!("../../../../extensions/skill
 const EMBEDDED_COLAB_NOTEBOOK: &str =
     include_str!("../../../../colab/Kayriva_Remote_GPU_Server.ipynb");
 use kayriva_core::{
-    allow_page_fetch, apply_downloaded_update, auto_section_from_reply, build_checklist_prompt, build_flashcards_prompt,
+    adaptive_page_fetch_count, allow_page_fetch, apply_downloaded_update,
+    auto_section_from_reply, build_checklist_prompt, build_flashcards_prompt,
     build_mindmap_prompt, build_quiz_prompt, builtin_coding_tools_schema,
     capture_workspace_checkpoint, check_github_update, complete_chat_once, create_git_worktree,
     discover_local_mcp_configs, discover_local_skills, download_parallel_logged,
@@ -755,7 +756,8 @@ impl KayrivaApp {
                 }
                 let mut pages = Vec::new();
                 if let Ok(ref hits) = res {
-                    let page_limit = resolve_page_fetch_limit(setting_pages, hits.len());
+                    let max_cap = resolve_page_fetch_limit(setting_pages, hits.len());
+                    let page_limit = adaptive_page_fetch_count(&effective_query, hits, max_cap);
                     let mut fetched_at = Vec::new();
                     for h in hits.iter().take(page_limit) {
                         if !allow_page_fetch(&mut fetched_at, std::time::Instant::now()) {
@@ -1406,6 +1408,38 @@ impl KayrivaApp {
         } else {
             None
         };
+        if let Some(last) = self.messages.last_mut().filter(|m| m.role == "assistant") {
+            let step_label = if self.settings.deep_thinking {
+                "Model düşünüyor ve yanıt hazırlıyor…"
+            } else {
+                "Model yanıtı üretiliyor…"
+            };
+            if !last
+                .activity_groups
+                .iter()
+                .any(|g| g.title == step_label)
+            {
+                last.activity_groups.push(ActivityGroup {
+                    title: step_label.to_string(),
+                    expanded: false,
+                    items: vec![ActivityEntry {
+                        kind: ActivityKind::Thinking,
+                        label: if self.settings.deep_thinking {
+                            "Düşünme etkin".to_string()
+                        } else {
+                            "Bağlam işleniyor".to_string()
+                        },
+                        target: short_model_basename(&model).to_string(),
+                        line_range: None,
+                        added: None,
+                        removed: None,
+                        detail: String::new(),
+                        expanded: false,
+                        done: false,
+                    }],
+                });
+            }
+        }
         let req = ChatRequest {
             model,
             messages: api_messages,
@@ -2682,21 +2716,14 @@ impl KayrivaApp {
                     Ok(SseEvent::Reasoning(chunk)) => {
                         let last = self.ensure_assistant_tail();
                         let was_empty = last.reasoning.is_empty();
-                        for g in &mut last.activity_groups {
-                            if g.title.starts_with("Yerel motor başlatılıyor") {
-                                g.title = g.title.replacen("Yerel motor başlatılıyor", "Yerel motor hazır", 1);
-                                g.expanded = false;
-                                for it in &mut g.items {
-                                    it.done = true;
-                                }
-                            } else if g.title.starts_with("Model hazırlanıyor") {
-                                g.title = g.title.replacen("Model hazırlanıyor", "Model hazır", 1);
-                                g.expanded = false;
-                                for it in &mut g.items {
-                                    it.done = true;
-                                }
-                            }
-                        }
+                        last.activity_groups.retain(|g| {
+                            !g.title.starts_with("Yerel motor başlatılıyor")
+                                && !g.title.starts_with("Yerel motor hazır")
+                                && !g.title.starts_with("Model hazırlanıyor")
+                                && !g.title.starts_with("Model hazır")
+                                && !g.title.starts_with("Model yanıtı üretiliyor")
+                                && !g.title.starts_with("Model düşünüyor ve yanıt")
+                        });
                         last.reasoning.push_str(&chunk);
                         if was_empty && !last.reasoning.trim().is_empty() {
                             last.activity_root_expanded = true;
@@ -2710,6 +2737,8 @@ impl KayrivaApp {
                                 && !g.title.starts_with("Yerel motor hazır")
                                 && !g.title.starts_with("Model hazırlanıyor")
                                 && !g.title.starts_with("Model hazır")
+                                && !g.title.starts_with("Model yanıtı üretiliyor")
+                                && !g.title.starts_with("Model düşünüyor ve yanıt")
                         });
                         last.content.push_str(&chunk);
                         // Split inline <think>...</think> blocks emitted inside content into live reasoning.
@@ -2992,7 +3021,39 @@ impl KayrivaApp {
                     "role": "user",
                     "content": "Kaldığın yerden devam et."
                 }));
-                let req = ChatRequest {
+                if let Some(last) = self.messages.last_mut().filter(|m| m.role == "assistant") {
+            let step_label = if self.settings.deep_thinking {
+                "Model düşünüyor ve yanıt hazırlıyor…"
+            } else {
+                "Model yanıtı üretiliyor…"
+            };
+            if !last
+                .activity_groups
+                .iter()
+                .any(|g| g.title == step_label)
+            {
+                last.activity_groups.push(ActivityGroup {
+                    title: step_label.to_string(),
+                    expanded: false,
+                    items: vec![ActivityEntry {
+                        kind: ActivityKind::Thinking,
+                        label: if self.settings.deep_thinking {
+                            "Düşünme etkin".to_string()
+                        } else {
+                            "Bağlam işleniyor".to_string()
+                        },
+                        target: short_model_basename(&model).to_string(),
+                        line_range: None,
+                        added: None,
+                        removed: None,
+                        detail: String::new(),
+                        expanded: false,
+                        done: false,
+                    }],
+                });
+            }
+        }
+        let req = ChatRequest {
                     model,
                     messages: api_messages,
                     temperature: self.settings.temperature,
@@ -4960,7 +5021,39 @@ impl KayrivaApp {
                     }));
                 }
                 if let Some((base_url, api_key, model)) = self.resolve_chat_endpoint() {
-                    let req = ChatRequest {
+                    if let Some(last) = self.messages.last_mut().filter(|m| m.role == "assistant") {
+            let step_label = if self.settings.deep_thinking {
+                "Model düşünüyor ve yanıt hazırlıyor…"
+            } else {
+                "Model yanıtı üretiliyor…"
+            };
+            if !last
+                .activity_groups
+                .iter()
+                .any(|g| g.title == step_label)
+            {
+                last.activity_groups.push(ActivityGroup {
+                    title: step_label.to_string(),
+                    expanded: false,
+                    items: vec![ActivityEntry {
+                        kind: ActivityKind::Thinking,
+                        label: if self.settings.deep_thinking {
+                            "Düşünme etkin".to_string()
+                        } else {
+                            "Bağlam işleniyor".to_string()
+                        },
+                        target: short_model_basename(&model).to_string(),
+                        line_range: None,
+                        added: None,
+                        removed: None,
+                        detail: String::new(),
+                        expanded: false,
+                        done: false,
+                    }],
+                });
+            }
+        }
+        let req = ChatRequest {
                         model,
                         messages: self.api_history.clone(),
                         temperature: self.settings.temperature,
@@ -5079,7 +5172,39 @@ impl KayrivaApp {
                 }));
                 self.api_history.extend(tool_msgs);
                 if let Some((base_url, api_key, model)) = self.resolve_chat_endpoint() {
-                    let req = ChatRequest {
+                    if let Some(last) = self.messages.last_mut().filter(|m| m.role == "assistant") {
+            let step_label = if self.settings.deep_thinking {
+                "Model düşünüyor ve yanıt hazırlıyor…"
+            } else {
+                "Model yanıtı üretiliyor…"
+            };
+            if !last
+                .activity_groups
+                .iter()
+                .any(|g| g.title == step_label)
+            {
+                last.activity_groups.push(ActivityGroup {
+                    title: step_label.to_string(),
+                    expanded: false,
+                    items: vec![ActivityEntry {
+                        kind: ActivityKind::Thinking,
+                        label: if self.settings.deep_thinking {
+                            "Düşünme etkin".to_string()
+                        } else {
+                            "Bağlam işleniyor".to_string()
+                        },
+                        target: short_model_basename(&model).to_string(),
+                        line_range: None,
+                        added: None,
+                        removed: None,
+                        detail: String::new(),
+                        expanded: false,
+                        done: false,
+                    }],
+                });
+            }
+        }
+        let req = ChatRequest {
                         model,
                         messages: self.api_history.clone(),
                         temperature: self.settings.temperature,
@@ -5145,7 +5270,39 @@ impl KayrivaApp {
                 }));
                 self.api_history.extend(outcome.tool_msgs);
                 if let Some((base_url, api_key, model)) = self.resolve_chat_endpoint() {
-                    let req = ChatRequest {
+                    if let Some(last) = self.messages.last_mut().filter(|m| m.role == "assistant") {
+            let step_label = if self.settings.deep_thinking {
+                "Model düşünüyor ve yanıt hazırlıyor…"
+            } else {
+                "Model yanıtı üretiliyor…"
+            };
+            if !last
+                .activity_groups
+                .iter()
+                .any(|g| g.title == step_label)
+            {
+                last.activity_groups.push(ActivityGroup {
+                    title: step_label.to_string(),
+                    expanded: false,
+                    items: vec![ActivityEntry {
+                        kind: ActivityKind::Thinking,
+                        label: if self.settings.deep_thinking {
+                            "Düşünme etkin".to_string()
+                        } else {
+                            "Bağlam işleniyor".to_string()
+                        },
+                        target: short_model_basename(&model).to_string(),
+                        line_range: None,
+                        added: None,
+                        removed: None,
+                        detail: String::new(),
+                        expanded: false,
+                        done: false,
+                    }],
+                });
+            }
+        }
+        let req = ChatRequest {
                         model,
                         messages: self.api_history.clone(),
                         temperature: self.settings.temperature,
