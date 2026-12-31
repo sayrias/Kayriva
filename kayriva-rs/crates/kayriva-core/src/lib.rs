@@ -35,8 +35,8 @@ pub use inference::{
 };
 pub use local_engine::{
     build_llama_server_args, current_arch_key, current_os_key, engine_executable_name,
-    find_local_engine_binary, install_local_engine, lookup_engine_package, start_local_engine,
-    EnginePackage, LocalEngineHandle, ENGINE_VERSION,
+    find_local_engine_binary, install_local_engine, kill_tracked_pid_file, lookup_engine_package,
+    start_local_engine, EnginePackage, LocalEngineHandle, ENGINE_VERSION,
 };
 pub use mcp::{McpError, McpStdioClient};
 pub use process_util::{suppress_console, suppress_console_tokio};
@@ -1331,8 +1331,23 @@ Başarılar!"#;
         assert!(args.windows(2).any(|w| w == ["--threads", "6"]));
         assert!(args.windows(2).any(|w| w == ["--n-gpu-layers", "0"]));
         assert!(args.windows(2).any(|w| w == ["--cache-type-k", "q8_0"]));
-        assert!(args.windows(2).any(|w| w == ["--flash-attn", "on"]));
+        assert!(args.windows(2).any(|w| w == ["--device", "none"]));
         assert!(args.windows(2).any(|w| w == ["--batch-size", "128"]));
+
+        // Hybrid auto mode must fill GPU VRAM first with --fit on
+        let mut gpu_settings = Settings::default();
+        gpu_settings.acceleration = "hybrid".to_string();
+        gpu_settings.gpu_layers = -1;
+        let gpu_args = build_llama_server_args(
+            Path::new("/tmp/model.gguf"),
+            "127.0.0.1",
+            18080,
+            "sk-test",
+            &gpu_settings,
+        );
+        assert!(gpu_args.windows(2).any(|w| w == ["--n-gpu-layers", "auto"]));
+        assert!(gpu_args.windows(2).any(|w| w == ["--fit", "on"]));
+        assert!(gpu_args.windows(2).any(|w| w == ["--fit-target", "512"]));
     }
 
     #[test]

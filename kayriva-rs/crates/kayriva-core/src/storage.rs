@@ -804,6 +804,46 @@ pub fn record_usage_generation(
 }
 
 /// Reads real host RAM usage `(used_gb, total_gb)` from `/proc/meminfo` on Linux.
+#[cfg(target_os = "windows")]
+pub fn read_system_memory_gb() -> Option<(f64, f64)> {
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct MEMORYSTATUSEX {
+        dwLength: u32,
+        dwMemoryLoad: u32,
+        ullTotalPhys: u64,
+        ullAvailPhys: u64,
+        ullTotalPageFile: u64,
+        ullAvailPageFile: u64,
+        ullTotalVirtual: u64,
+        ullAvailVirtual: u64,
+        ullAvailExtendedVirtual: u64,
+    }
+    extern "system" {
+        fn GlobalMemoryStatusEx(lpBuffer: *mut MEMORYSTATUSEX) -> i32;
+    }
+    let mut st = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        dwMemoryLoad: 0,
+        ullTotalPhys: 0,
+        ullAvailPhys: 0,
+        ullTotalPageFile: 0,
+        ullAvailPageFile: 0,
+        ullTotalVirtual: 0,
+        ullAvailVirtual: 0,
+        ullAvailExtendedVirtual: 0,
+    };
+    let ok = unsafe { GlobalMemoryStatusEx(&mut st) };
+    if ok == 0 || st.ullTotalPhys == 0 {
+        return None;
+    }
+    let div = 1024.0 * 1024.0 * 1024.0;
+    let total_gb = st.ullTotalPhys as f64 / div;
+    let used_gb = st.ullTotalPhys.saturating_sub(st.ullAvailPhys) as f64 / div;
+    Some((used_gb, total_gb))
+}
+
+#[cfg(not(target_os = "windows"))]
 pub fn read_system_memory_gb() -> Option<(f64, f64)> {
     let raw = std::fs::read_to_string("/proc/meminfo").ok()?;
     let mut total_kb: u64 = 0;

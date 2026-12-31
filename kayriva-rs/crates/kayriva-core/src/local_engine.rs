@@ -249,11 +249,12 @@ pub fn build_llama_server_args(
     api_key: &str,
     settings: &Settings,
 ) -> Vec<String> {
+    let gpu_auto_fit = settings.acceleration == "hybrid" && settings.gpu_layers < 0;
     let layers = match settings.acceleration.as_str() {
         "cpu" => "0".to_string(),
         "gpu" => "999".to_string(),
         _ if settings.gpu_layers >= 0 => settings.gpu_layers.to_string(),
-        _ => "99".to_string(),
+        _ => "auto".to_string(),
     };
     let cache = match settings.kv_cache.as_str() {
         "q8_0" => "q8_0",
@@ -295,7 +296,17 @@ pub fn build_llama_server_args(
         "--offline".to_string(),
         "--no-webui".to_string(),
     ];
-    if cache != "f16" {
+    if gpu_auto_fit {
+        // Fill GPU VRAM first with a 512 MiB safety margin before spilling leftovers to RAM.
+        args.push("--fit".to_string());
+        args.push("on".to_string());
+        args.push("--fit-target".to_string());
+        args.push("512".to_string());
+    } else if settings.acceleration == "cpu" {
+        args.push("--device".to_string());
+        args.push("none".to_string());
+    }
+    if cache != "f16" && settings.acceleration != "cpu" {
         args.push("--flash-attn".to_string());
         args.push("on".to_string());
     }
@@ -474,6 +485,19 @@ impl LocalEngineHandle {
         }
     }
 
+    pub fn pid(&self) -> Option<u32> {
+        self.child.lock().ok()?.as_ref().map(|c| c.id())
+    }
+
+    pub fn save_pid_file(&self, pid_path: &Path) {
+        if let Some(pid) = self.pid() {
+            if let Some(parent) = pid_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(pid_path, pid.to_string());
+        }
+    }
+
     pub fn stop(&self) {
         if let Ok(mut guard) = self.child.lock() {
             if let Some(mut c) = guard.take() {
@@ -481,6 +505,38 @@ impl LocalEngineHandle {
                 let _ = c.wait();
             }
         }
+    }
+}
+
+/// Kills a previously tracked `llama-server` PID (handles orphaned VRAM holders on Windows/Unix).
+pub fn kill_tracked_pid_file(pid_path: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(pid_path) else {
+        return false;
+    };
+    let _ = std::fs::remove_file(pid_path);
+    let Ok(pid) = raw.trim().parse::<u32>() else {
+        return false;
+    };
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("taskkill");
+        suppress_console(&mut cmd);
+        return cmd
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        return Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
     }
 }
 

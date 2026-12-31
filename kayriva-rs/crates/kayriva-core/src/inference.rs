@@ -122,11 +122,15 @@ pub async fn stream_chat(
     let mut stream = resp.bytes_stream();
     tokio::spawn(async move {
         let mut parser = SseParser::new();
+        let mut saw_done = false;
         while let Some(item) = stream.next().await {
             match item {
                 Ok(chunk) => {
                     let text = String::from_utf8_lossy(&chunk);
                     for ev in parser.feed(&text) {
+                        if matches!(ev, SseEvent::Done) {
+                            saw_done = true;
+                        }
                         if tx.send(Ok(ev)).await.is_err() {
                             return;
                         }
@@ -137,6 +141,9 @@ pub async fn stream_chat(
                     return;
                 }
             }
+        }
+        if !saw_done {
+            let _ = tx.send(Ok(SseEvent::Done)).await;
         }
     });
     Ok(rx)

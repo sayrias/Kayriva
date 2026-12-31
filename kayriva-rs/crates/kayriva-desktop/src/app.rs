@@ -53,7 +53,7 @@ use kayriva_core::{
     extract_interactive_widgets, extract_source_text, fetch_official_mcp_registry,
     fetch_page_text, filter_notebook_sections, find_local_engine_binary, format_unix_utc_iso,
     format_web_context, git_diff_summary, install_local_engine, is_image_path,
-    iso_cutoff_days_ago, load_catalog, load_chat_attachment, load_checkpoints,
+    iso_cutoff_days_ago, kill_tracked_pid_file, load_catalog, load_chat_attachment, load_checkpoints,
     load_extension_catalog, load_usage_report, load_verified_skill_hashes, parse_colab_snippet,
     parse_remote_hardware_status, probe_local_hardware, read_system_memory_gb, read_text_file,
     record_usage_generation, remove_git_worktree, resolve_workspace_path,
@@ -251,6 +251,17 @@ pub struct KayrivaApp {
     pub env_remote_key: String,
     pub env_remote_model: String,
     http: reqwest::Client,
+}
+
+impl Drop for KayrivaApp {
+    fn drop(&mut self) {
+        if let Some(handle) = self.local_engine_handle.take() {
+            handle.stop();
+            if let Some(rt) = writable_runtime_dir(self.repo_root.as_deref()) {
+                let _ = std::fs::remove_file(rt.join("local_engine.pid"));
+            }
+        }
+    }
 }
 
 impl KayrivaApp {
@@ -2347,7 +2358,7 @@ impl KayrivaApp {
                     || self.active_workflow_mode.as_deref() == Some("browser");
 
                 let mut initial_msg = UiMessage::assistant("", "");
-                initial_msg.activity_root_expanded = true;
+                initial_msg.activity_root_expanded = do_web_search;
                 if do_web_search {
                     initial_msg.activity_groups.push(ActivityGroup {
                         title: "Web aranıyor…".to_string(),
@@ -2365,21 +2376,6 @@ impl KayrivaApp {
                         }],
                     });
                 }
-                initial_msg.activity_groups.push(ActivityGroup {
-                    title: format!("Model hazırlanıyor · {}", short_model_basename(&model)),
-                    expanded: true,
-                    items: vec![ActivityEntry {
-                        kind: ActivityKind::Info,
-                        label: "Bağlanılıyor".to_string(),
-                        target: base_url.clone(),
-                        line_range: None,
-                        added: None,
-                        removed: None,
-                        detail: String::new(),
-                        expanded: false,
-                        done: false,
-                    }],
-                });
                 self.messages.push(initial_msg);
                 self.streaming = true;
                 self.stream_started_at = Some(Instant::now());
@@ -2422,10 +2418,24 @@ impl KayrivaApp {
             Message::StreamChunk(result) => {
                 match result {
                     Ok(SseEvent::Reasoning(chunk)) => {
-                        self.ensure_assistant_tail().reasoning.push_str(&chunk);
+                        let last = self.ensure_assistant_tail();
+                        for g in &mut last.activity_groups {
+                            if g.title.starts_with("Yerel motor başlatılıyor")
+                                || g.title.starts_with("Model hazırlanıyor")
+                            {
+                                for it in &mut g.items {
+                                    it.done = true;
+                                }
+                            }
+                        }
+                        last.reasoning.push_str(&chunk);
                     }
                     Ok(SseEvent::Content(chunk)) => {
                         let last = self.ensure_assistant_tail();
+                        last.activity_groups.retain(|g| {
+                            !g.title.starts_with("Model hazırlanıyor")
+                                && !g.title.starts_with("Yerel motor başlatılıyor")
+                        });
                         last.content.push_str(&chunk);
                         last.reparse();
                     }
@@ -2602,6 +2612,11 @@ impl KayrivaApp {
                         self.streaming = false;
                         self.status_line = format!("Akış hatası: {err}");
                         let last = self.ensure_assistant_tail();
+                        for g in &mut last.activity_groups {
+                            for it in &mut g.items {
+                                it.done = true;
+                            }
+                        }
                         if last.content.is_empty() {
                             last.content = format!("**Hata:** {err}");
                             last.reparse();
@@ -4989,9 +5004,19 @@ impl KayrivaApp {
                 )
             }
             Message::UnloadLocalModel => {
+                let mut stopped = false;
                 if let Some(handle) = self.local_engine_handle.take() {
                     handle.stop();
+                    stopped = true;
+                }
+                if let Some(rt) = writable_runtime_dir(self.repo_root.as_deref()) {
+                    if kill_tracked_pid_file(&rt.join("local_engine.pid")) {
+                        stopped = true;
+                    }
+                }
+                if stopped {
                     self.refresh_local_engine_status();
+                    self.local_hardware = probe_local_hardware();
                     self.status_line = "Yerel model bellekten boşaltıldı.".to_string();
                 } else {
                     self.status_line = "Çalışan yerel model yok.".to_string();
@@ -5003,11 +5028,15 @@ impl KayrivaApp {
                 let pending = self.pending_local_prompt.take();
                 match res {
                     Ok(handle) => {
+                        if let Some(rt) = writable_runtime_dir(self.repo_root.as_deref()) {
+                            handle.save_pid_file(&rt.join("local_engine.pid"));
+                        }
                         let base = handle.base_url.clone();
                         let key = handle.api_key.clone();
                         let model = handle.model_path.clone();
                         let backend = handle.backend.clone();
                         self.local_engine_handle = Some(handle);
+                        self.local_hardware = probe_local_hardware();
                         self.local_engine_status = format!(
                             "Çalışıyor · {backend} ({})",
                             short_model_basename(&model)
@@ -8430,7 +8459,7 @@ fn default_skill_roots(repo_root: Option<&Path>) -> Vec<PathBuf> {
 }
 
 fn short_model_basename(raw: &str) -> &str {
-    raw.rsplit('/').next().unwrap_or(raw)
+    raw.rsplit(['/', '\\']).next().unwrap_or(raw)
 }
 
 fn load_ui_messages(store: &HistoryStore, chat_id: &str) -> Vec<UiMessage> {
