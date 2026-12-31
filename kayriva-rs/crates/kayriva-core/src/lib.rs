@@ -65,7 +65,8 @@ pub use updater::{
 };
 pub use web_search::{
     extract_readable_html_text, fetch_page_text, format_web_context, is_public_web_url,
-    parse_duckduckgo_html, search_web_real, WebSearchResult,
+    parse_duckduckgo_html, parse_wikipedia_search_json, search_web_real, should_skip_web_search,
+    WebSearchResult,
 };
 pub use workspace::{
     builtin_coding_tools_schema, capture_workspace_checkpoint, create_git_worktree, edit_text_file,
@@ -1480,5 +1481,29 @@ Başarılar!"#;
         assert_eq!(found[0].revision, "abc123def456");
         assert_eq!(found[0].license, "apache-2.0");
         assert_eq!(found[0].sha256.len(), 64);
+    }
+
+    #[test]
+    fn web_search_skips_greetings_and_parses_wikipedia_json() {
+        assert!(should_skip_web_search("sa"));
+        assert!(should_skip_web_search("Merhaba!"));
+        assert!(should_skip_web_search("hi"));
+        assert!(!should_skip_web_search("Rust async runtime comparison"));
+
+        let val = serde_json::json!({
+            "query": {
+                "search": [{
+                    "title": "Rust (programlama dili)",
+                    "snippet": "<span>Rust</span> hızlı bir sistem dilidir."
+                }]
+            }
+        });
+        let parsed = parse_wikipedia_search_json("tr", &val);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(
+            parsed[0].url,
+            "https://tr.wikipedia.org/wiki/Rust_(programlama_dili)"
+        );
+        assert!(parsed[0].snippet.contains("hızlı"));
     }
 }

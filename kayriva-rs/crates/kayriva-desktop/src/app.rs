@@ -58,7 +58,8 @@ use kayriva_core::{
     parse_remote_hardware_status, probe_local_hardware, read_system_memory_gb, read_text_file,
     record_usage_generation, remove_git_worktree, resolve_workspace_path,
     restore_workspace_checkpoint, run_parallel_subagents, save_checkpoints, search_web_real,
-    send_desktop_notification, start_local_engine, stream_chat, sync_hf_repo_models,
+    send_desktop_notification, should_skip_web_search, start_local_engine, stream_chat,
+    sync_hf_repo_models,
     workflow_system_instruction, write_text_file, AttachmentKind, CatalogModel, ChatAttachment,
     ChatRecord, ChatRequest, DiffSummary, DownloadPhase, DownloadProgress, DownloadSpec,
     ExtensionEntry, Flashcard, FlashcardDeck, HardwareProfile, HistoryStore, LocalEngineHandle,
@@ -312,6 +313,8 @@ impl KayrivaApp {
         app.skills_catalog = discover_local_skills(&default_skill_roots(app.repo_root.as_deref()));
         app.refresh_usage_report();
         app.local_hardware = probe_local_hardware();
+        app.engine_install_backend = preferred_backend_for_hardware(&app.local_hardware);
+        app.refresh_local_engine_status();
         app.load_notebook();
         if let Some(cp_path) = app.checkpoints_file_path() {
             app.checkpoints = load_checkpoints(&cp_path);
@@ -1036,6 +1039,11 @@ impl KayrivaApp {
         }
         if let Some(handle) = &self.local_engine_handle {
             if handle.is_alive() {
+                if let Some(selected_model) = self.resolve_local_gguf_path() {
+                    if !same_model_path(&handle.model_path, &selected_model) {
+                        return None;
+                    }
+                }
                 return Some((
                     handle.base_url.clone(),
                     handle.api_key.clone(),
@@ -2299,6 +2307,12 @@ impl KayrivaApp {
                     let found_model = self.resolve_local_gguf_path();
                     match (found_bin, found_model) {
                         (Some((backend, bin)), Some(model_path)) => {
+                            if let Some(old) = self.local_engine_handle.take() {
+                                old.stop();
+                                if let Some(rt) = writable_runtime_dir(self.repo_root.as_deref()) {
+                                    let _ = std::fs::remove_file(rt.join("local_engine.pid"));
+                                }
+                            }
                             let mut starting_msg = UiMessage::assistant("", "");
                             starting_msg.activity_root_expanded = true;
                             starting_msg.activity_groups.push(ActivityGroup {
@@ -2354,8 +2368,9 @@ impl KayrivaApp {
                     }
                 };
 
-                let do_web_search = self.settings.web_search_enabled
-                    || self.active_workflow_mode.as_deref() == Some("browser");
+                let do_web_search = (self.settings.web_search_enabled
+                    || self.active_workflow_mode.as_deref() == Some("browser"))
+                    && !should_skip_web_search(&prompt);
 
                 let mut initial_msg = UiMessage::assistant("", "");
                 initial_msg.activity_root_expanded = do_web_search;
@@ -4990,8 +5005,19 @@ impl KayrivaApp {
                     self.status_line = "Yüklü yerel GGUF model bulunamadı.".to_string();
                     return Task::none();
                 };
+                if let Some(existing) = &self.local_engine_handle {
+                    if existing.is_alive() && same_model_path(&existing.model_path, &model_path) {
+                        let name = short_model_basename(&existing.model_path).to_string();
+                        self.local_engine_status = format!("Çalışıyor · {} ({name})", existing.backend);
+                        self.status_line = format!("Model zaten bellekte hazır: {name}");
+                        return Task::none();
+                    }
+                }
                 if let Some(old) = self.local_engine_handle.take() {
                     old.stop();
+                    if let Some(rt) = writable_runtime_dir(self.repo_root.as_deref()) {
+                        let _ = std::fs::remove_file(rt.join("local_engine.pid"));
+                    }
                 }
                 self.local_engine_busy = true;
                 self.local_engine_status = format!("Yükleniyor ({backend})…");
@@ -8456,6 +8482,35 @@ fn default_skill_roots(repo_root: Option<&Path>) -> Vec<PathBuf> {
         roots.push(home.join(".codex/skills"));
     }
     roots
+}
+
+fn preferred_backend_for_hardware(hw: &HardwareProfile) -> String {
+    if let Some(name) = &hw.gpu_name {
+        let low = name.to_ascii_lowercase();
+        if low.contains("nvidia")
+            || low.contains("rtx")
+            || low.contains("gtx")
+            || low.contains("quadro")
+            || low.contains("tesla")
+        {
+            return "cuda".to_string();
+        }
+        if hw.vram_total_gb >= 0.5 {
+            return "vulkan".to_string();
+        }
+    }
+    "cpu".to_string()
+}
+
+fn same_model_path(running: &str, selected: &Path) -> bool {
+    let norm = |s: &str| {
+        let p = Path::new(s)
+            .canonicalize()
+            .map(|c| c.to_string_lossy().to_string())
+            .unwrap_or_else(|_| s.to_string());
+        p.replace('\\', "/").to_ascii_lowercase()
+    };
+    norm(running) == norm(&selected.to_string_lossy())
 }
 
 fn short_model_basename(raw: &str) -> &str {

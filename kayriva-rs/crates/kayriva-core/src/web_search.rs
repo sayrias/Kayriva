@@ -203,7 +203,108 @@ pub fn parse_duckduckgo_html(html: &str) -> Vec<WebSearchResult> {
     results
 }
 
-/// Runs a real HTTP web search. Returns explicit `Err` when offline or when no results are returned.
+/// Returns `true` for trivial greetings/acks that should skip web search even if enabled.
+pub fn should_skip_web_search(query: &str) -> bool {
+    let norm = query
+        .trim()
+        .to_lowercase()
+        .trim_matches(|c: char| !c.is_alphanumeric() && !c.is_whitespace())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    matches!(
+        norm.as_str(),
+        "" | "sa"
+            | "s a"
+            | "slm"
+            | "selam"
+            | "merhaba"
+            | "mrb"
+            | "sa naber"
+            | "nbr"
+            | "naber"
+            | "nasılsın"
+            | "nasilsin"
+            | "hi"
+            | "hello"
+            | "hey"
+            | "ok"
+            | "tamam"
+            | "teşekkürler"
+            | "tesekkurler"
+            | "sağol"
+            | "sagol"
+            | "thanks"
+            | "thank you"
+    )
+}
+
+/// Parses Wikipedia OpenSearch / MediaWiki `action=query&list=search` JSON into verified results.
+pub fn parse_wikipedia_search_json(lang: &str, json: &serde_json::Value) -> Vec<WebSearchResult> {
+    let mut out = Vec::new();
+    let Some(items) = json
+        .get("query")
+        .and_then(|q| q.get("search"))
+        .and_then(|s| s.as_array())
+    else {
+        return out;
+    };
+    for item in items {
+        let Some(title) = item.get("title").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let snippet_raw = item
+            .get("snippet")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let snippet = strip_html_tags(snippet_raw);
+        let slug = title.replace(' ', "_");
+        let url = format!("https://{lang}.wikipedia.org/wiki/{slug}");
+        if is_public_web_url(&url) {
+            out.push(WebSearchResult {
+                title: title.to_string(),
+                url,
+                snippet,
+            });
+        }
+    }
+    out
+}
+
+async fn search_wikipedia(
+    client: &reqwest::Client,
+    lang: &str,
+    query: &str,
+    limit: usize,
+) -> Vec<WebSearchResult> {
+    let endpoint = format!("https://{lang}.wikipedia.org/w/api.php");
+    let Ok(resp) = client
+        .get(&endpoint)
+        .query(&[
+            ("action", "query"),
+            ("list", "search"),
+            ("srsearch", query),
+            ("srlimit", &limit.to_string()),
+            ("format", "json"),
+        ])
+        .timeout(std::time::Duration::from_secs(10))
+        .header("User-Agent", "Kayriva/2.0 (https://github.com/sayrias/Kayriva)")
+        .send()
+        .await
+    else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(val) = resp.json::<serde_json::Value>().await else {
+        return Vec::new();
+    };
+    parse_wikipedia_search_json(lang, &val)
+}
+
+/// Runs a real HTTP web search (SearXNG if configured, else DuckDuckGo HTML with Wikipedia API fallback).
+/// Never fabricates results; returns explicit `Err` when offline or when no provider returns real hits.
 pub async fn search_web_real(
     client: &reqwest::Client,
     query: &str,
@@ -277,36 +378,42 @@ pub async fn search_web_real(
         return Ok(results);
     }
 
-    let resp = client
+    let ddg_res = client
         .get("https://html.duckduckgo.com/html/")
         .query(&[("q", clean)])
-        .timeout(std::time::Duration::from_secs(12))
+        .timeout(std::time::Duration::from_secs(10))
         .header(
             "User-Agent",
             "Mozilla/5.0 (compatible; Kayriva/2.0; +https://github.com/sayrias/Kayriva)",
         )
         .send()
-        .await
-        .map_err(|e| format!("Web arama bağlantı hatası: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!(
-            "Arama sağlayıcısı HTTP {} döndürdü.",
-            resp.status()
-        ));
+        .await;
+    if let Ok(resp) = ddg_res {
+        if resp.status().is_success() {
+            if let Ok(html) = resp.text().await {
+                let mut results = parse_duckduckgo_html(&html);
+                if !results.is_empty() {
+                    results.truncate(limit);
+                    return Ok(results);
+                }
+            }
+        }
     }
-    let html = resp
-        .text()
-        .await
-        .map_err(|e| format!("Arama yanıtı okunamadı: {e}"))?;
-    let mut results = parse_duckduckgo_html(&html);
-    if results.is_empty() {
-        return Err(
-            "Arama sonucu alınamadı (sağlayıcı bot doğrulaması istemiş veya boş dönmüş olabilir)."
-                .to_string(),
-        );
+
+    // Fallback to official open Wikipedia search JSON API when DuckDuckGo challenges or returns empty.
+    let mut wiki = search_wikipedia(client, "tr", clean, limit).await;
+    if wiki.is_empty() {
+        wiki = search_wikipedia(client, "en", clean, limit).await;
     }
-    results.truncate(limit);
-    Ok(results)
+    if !wiki.is_empty() {
+        wiki.truncate(limit);
+        return Ok(wiki);
+    }
+
+    Err(
+        "Arama sonucu alınamadı (DuckDuckGo ve Wikipedia boş döndü; istersen Ayarlar → Temel'den SearXNG URL ekleyebilirsin)."
+            .to_string(),
+    )
 }
 
 /// Formats verified search results for injection into the outgoing system prompt.
