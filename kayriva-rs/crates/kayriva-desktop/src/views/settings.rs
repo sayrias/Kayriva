@@ -2727,14 +2727,25 @@ fn view_about(app: &KayrivaApp) -> Element<'_, Message> {
                                 }),
                                 if app.update_downloaded_path.is_some() {
                                     Element::from(
-                                        button(
-                                            text(t(&app.settings.language, "Klasörü aç"))
-                                                .size(11.5)
-                                                .font(theme::FONT_UI_MEDIUM),
-                                        )
-                                        .padding([5, 10])
-                                        .style(theme::secondary_button_style)
-                                        .on_press(Message::OpenUpdatesFolder),
+                                        row![
+                                            button(
+                                                text(t(&app.settings.language, "Kur ve yeniden başlat"))
+                                                    .size(11.5)
+                                                    .font(theme::FONT_UI_MEDIUM),
+                                            )
+                                            .padding([5, 11])
+                                            .style(theme::primary_button_style)
+                                            .on_press(Message::ApplyUpdateNow),
+                                            button(
+                                                text(t(&app.settings.language, "Klasörü aç"))
+                                                    .size(11.5)
+                                                    .font(theme::FONT_UI_MEDIUM),
+                                            )
+                                            .padding([5, 10])
+                                            .style(theme::secondary_button_style)
+                                            .on_press(Message::OpenUpdatesFolder),
+                                        ]
+                                        .spacing(6),
                                     )
                                 } else {
                                     Element::from(space::horizontal().width(0.0))

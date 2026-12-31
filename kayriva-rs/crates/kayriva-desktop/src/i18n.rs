@@ -278,6 +278,7 @@ pub fn t(lang: &str, tr: &'static str) -> &'static str {
         "Tavily API env değişkeni" => "Tavily API env var",
         "Devam et" => "Continue",
         "Sınırsız" => "Unlimited",
+        "Kur ve yeniden başlat" => "Install & restart",
         "İndir ve doğrula" => "Download & verify",
         "Klasörü aç" => "Open folder",
         "Görsel görüntüleyici" => "Image viewer",

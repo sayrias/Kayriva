@@ -44,7 +44,7 @@ const EMBEDDED_SKILLS_CATALOG: &str = include_str!("../../../../extensions/skill
 const EMBEDDED_COLAB_NOTEBOOK: &str =
     include_str!("../../../../colab/Kayriva_Remote_GPU_Server.ipynb");
 use kayriva_core::{
-    auto_section_from_reply, build_checklist_prompt, build_flashcards_prompt,
+    apply_downloaded_update, auto_section_from_reply, build_checklist_prompt, build_flashcards_prompt,
     build_mindmap_prompt, build_quiz_prompt, builtin_coding_tools_schema,
     capture_workspace_checkpoint, check_github_update, create_git_worktree,
     discover_local_mcp_configs, discover_local_skills, download_parallel,
@@ -3243,11 +3243,34 @@ impl KayrivaApp {
                         } else {
                             "SHA256SUMS bulunamadı"
                         };
-                        self.update_status = format!("İndirildi ({tag}).");
+                        self.update_status = format!(
+                            "İndirildi ({tag}). Şimdi kur ve yeniden başlat düğmesiyle geçebilirsin."
+                        );
                         self.update_downloaded_path = Some(path);
                     }
                     Err(err) => {
                         self.update_status = format!("İndirme hatası: {err}");
+                    }
+                }
+                Task::none()
+            }
+            Message::ApplyUpdateNow => {
+                if let Some(p) = self.update_downloaded_path.clone() {
+                    match apply_downloaded_update(Path::new(&p)) {
+                        Ok(true) => {
+                            self.update_status =
+                                "Güncelleme başlatıldı; uygulama yeniden açılıyor…".to_string();
+                            return iced::exit();
+                        }
+                        Ok(false) => {
+                            self.update_status =
+                                "Bu paket türü (.deb/.rpm) manuel kurulum gerektirir; klasör açılıyor."
+                                    .to_string();
+                            return Task::done(Message::OpenUpdatesFolder);
+                        }
+                        Err(err) => {
+                            self.update_status = format!("Kurulum hatası: {err}");
+                        }
                     }
                 }
                 Task::none()

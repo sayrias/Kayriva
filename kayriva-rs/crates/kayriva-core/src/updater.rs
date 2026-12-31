@@ -434,3 +434,121 @@ pub async fn download_verified_update(
         .map_err(|e| format!("Dosya taşınamadı: {e}"))?;
     Ok((dest, verified))
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateApplyMode {
+    WindowsInstaller,
+    WindowsPortable,
+    LinuxAppImage,
+    ManualPackage,
+}
+
+/// Classifies a downloaded update package to decide how it can be applied.
+pub fn classify_update_package(path: &Path) -> UpdateApplyMode {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if name.ends_with(".exe") {
+        if name.contains("setup") || name.contains("installer") {
+            UpdateApplyMode::WindowsInstaller
+        } else {
+            UpdateApplyMode::WindowsPortable
+        }
+    } else if name.ends_with(".appimage") {
+        UpdateApplyMode::LinuxAppImage
+    } else {
+        UpdateApplyMode::ManualPackage
+    }
+}
+
+/// Launches the verified update installer or schedules an in-place swap & restart.
+/// Returns `Ok(true)` when the caller should exit so the update can finish replacing the binary.
+pub fn apply_downloaded_update(package_path: &Path) -> Result<bool, String> {
+    if !package_path.is_file() {
+        return Err(format!("Güncelleme paketi bulunamadı: {}", package_path.display()));
+    }
+    match classify_update_package(package_path) {
+        UpdateApplyMode::WindowsInstaller => {
+            #[cfg(target_os = "windows")]
+            {
+                let mut cmd = std::process::Command::new(package_path);
+                crate::process_util::suppress_console(&mut cmd);
+                cmd.spawn()
+                    .map_err(|e| format!("Kurulum başlatılamadı: {e}"))?;
+                return Ok(true);
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                Err("Windows kurulum paketi bu işletim sisteminde çalıştırılamaz.".to_string())
+            }
+        }
+        UpdateApplyMode::WindowsPortable => {
+            #[cfg(target_os = "windows")]
+            {
+                let target_exe = std::env::current_exe()
+                    .map_err(|e| format!("Mevcut uygulama yolu alınamadı: {e}"))?;
+                let helper = std::env::temp_dir().join("kayriva_apply_update.cmd");
+                let pkg = package_path.to_string_lossy();
+                let dst = target_exe.to_string_lossy();
+                let pid = std::process::id();
+                let script = format!(
+                    "@echo off\r\n\
+                     :waitloop\r\n\
+                     tasklist /FI \"PID eq {pid}\" 2>NUL | find \"{pid}\" >NUL\r\n\
+                     if not errorlevel 1 (\r\n\
+                       timeout /t 1 /nobreak >NUL\r\n\
+                       goto waitloop\r\n\
+                     )\r\n\
+                     copy /Y \"{pkg}\" \"{dst}\" >NUL\r\n\
+                     if errorlevel 1 exit /b 1\r\n\
+                     start \"\" \"{dst}\"\r\n\
+                     del \"%~f0\" >NUL 2>&1\r\n"
+                );
+                std::fs::write(&helper, script)
+                    .map_err(|e| format!("Güncelleme betiği yazılamadı: {e}"))?;
+                let mut cmd = std::process::Command::new("cmd");
+                crate::process_util::suppress_console(&mut cmd);
+                cmd.args(["/C", &helper.to_string_lossy()])
+                    .spawn()
+                    .map_err(|e| format!("Güncelleme yardımcısı başlatılamadı: {e}"))?;
+                return Ok(true);
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                Err("Windows taşınabilir paketi bu işletim sisteminde çalıştırılamaz.".to_string())
+            }
+        }
+        UpdateApplyMode::LinuxAppImage => {
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = std::fs::metadata(package_path)
+                    .map_err(|e| format!("Dosya izni okunamadı: {e}"))?
+                    .permissions();
+                perms.set_mode(0o755);
+                let _ = std::fs::set_permissions(package_path, perms);
+                let target = std::env::var_os("APPIMAGE")
+                    .map(PathBuf::from)
+                    .or_else(|| std::env::current_exe().ok())
+                    .ok_or_else(|| "Hedef AppImage yolu bulunamadı.".to_string())?;
+                if let Err(_) = std::fs::rename(package_path, &target) {
+                    let staged = target.with_extension("AppImage.new");
+                    std::fs::copy(package_path, &staged)
+                        .map_err(|e| format!("AppImage kopyalanamadı: {e}"))?;
+                    std::fs::rename(&staged, &target)
+                        .map_err(|e| format!("AppImage değiştirilemedi: {e}"))?;
+                }
+                std::process::Command::new(&target)
+                    .spawn()
+                    .map_err(|e| format!("Yeni sürüm başlatılamadı: {e}"))?;
+                return Ok(true);
+            }
+            #[cfg(not(all(unix, not(target_os = "macos"))))]
+            {
+                Err("AppImage bu işletim sisteminde çalıştırılamaz.".to_string())
+            }
+        }
+        UpdateApplyMode::ManualPackage => Ok(false),
+    }
+}

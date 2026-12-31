@@ -559,6 +559,7 @@ pub enum Message {
     CheckUpdatesNow,
     UpdateCheckCompleted(Result<kayriva_core::UpdateCheckOutcome, String>),
     DownloadUpdateNow,
+    ApplyUpdateNow,
     UpdateDownloadCompleted(Result<(String, bool), String>),
     OpenUpdatesFolder,
     ToggleOffline,

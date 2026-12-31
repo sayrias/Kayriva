@@ -59,8 +59,9 @@ pub use study::{
 };
 pub use tasks::{send_desktop_notification, TaskKind, TaskRegistry, TaskSnapshot, TaskState};
 pub use updater::{
-    check_github_update, download_verified_update, parse_semver, parse_sha256sums_for,
-    select_platform_asset, validate_repo_slug, SemVer, UpdateAsset, UpdateCheckOutcome,
+    apply_downloaded_update, check_github_update, classify_update_package,
+    download_verified_update, parse_semver, parse_sha256sums_for, select_platform_asset,
+    validate_repo_slug, SemVer, UpdateApplyMode, UpdateAsset, UpdateCheckOutcome,
     UpdateReleaseInfo, DEFAULT_UPDATE_REPO,
 };
 pub use web_search::{
@@ -1540,5 +1541,25 @@ Başarılar!"#;
         let t_res = parse_tavily_search_json(&tavily);
         assert_eq!(t_res.len(), 1);
         assert_eq!(t_res[0].url, "https://iced.rs/");
+    }
+
+    #[test]
+    fn updater_classifies_self_apply_package_modes() {
+        assert_eq!(
+            classify_update_package(Path::new("Kayriva-2.0.0-beta.3-x64-Setup.exe")),
+            UpdateApplyMode::WindowsInstaller
+        );
+        assert_eq!(
+            classify_update_package(Path::new("Kayriva-2.0.0-beta.3-x86_64-portable.exe")),
+            UpdateApplyMode::WindowsPortable
+        );
+        assert_eq!(
+            classify_update_package(Path::new("Kayriva-2.0.0-beta.3-x86_64.AppImage")),
+            UpdateApplyMode::LinuxAppImage
+        );
+        assert_eq!(
+            classify_update_package(Path::new("kayriva_2.0.0~beta.3_amd64.deb")),
+            UpdateApplyMode::ManualPackage
+        );
     }
 }
