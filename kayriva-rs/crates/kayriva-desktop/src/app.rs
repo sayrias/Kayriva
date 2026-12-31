@@ -2309,14 +2309,23 @@ impl KayrivaApp {
             }
             Message::TogglePlan => {
                 self.settings.plan_mode = !self.settings.plan_mode;
+                if let Some(p) = &self.settings_path {
+                    let _ = self.settings.save_to_file(p);
+                }
                 Task::none()
             }
             Message::ToggleDeepThinking => {
                 self.settings.deep_thinking = !self.settings.deep_thinking;
+                if let Some(p) = &self.settings_path {
+                    let _ = self.settings.save_to_file(p);
+                }
                 Task::none()
             }
             Message::ToggleTools => {
                 self.settings.tools_enabled = !self.settings.tools_enabled;
+                if let Some(p) = &self.settings_path {
+                    let _ = self.settings.save_to_file(p);
+                }
                 Task::none()
             }
             Message::ToggleWebSearch => {
