@@ -412,9 +412,9 @@ pub fn view_models_page(app: &KayrivaApp) -> Element<'_, Message> {
             String::new()
         };
         let eta_tag = match dl.eta_secs {
-            Some(s) if s >= 3600 => format!(" · ~{} sa {} dk kaldı", s / 3600, (s % 3600) / 60),
-            Some(s) if s >= 60 => format!(" · ~{} dk {} sn kaldı", s / 60, s % 60),
-            Some(s) if s > 0 => format!(" · ~{s} sn kaldı"),
+            Some(s) if s >= 3600 => format!(" · ~{}sa {}dk kaldı", s / 3600, (s % 3600) / 60),
+            Some(s) if s >= 60 => format!(" · ~{}dk {}sn kaldı", s / 60, s % 60),
+            Some(s) if s > 0 => format!(" · ~{s}sn kaldı"),
             _ => String::new(),
         };
         content = content.push(
@@ -426,14 +426,8 @@ pub fn view_models_page(app: &KayrivaApp) -> Element<'_, Message> {
                             .font(theme::FONT_UI_SEMIBOLD)
                             .color(theme::TEXT_PRIMARY),
                         space::horizontal(),
-                        text(format!(
-                            "{pct:.0}% · {done_gb:.2}/{total_gb:.2} GB{speed_tag}{eta_tag}"
-                        ))
-                            .size(11.5)
-                            .font(theme::FONT_MONO)
-                            .color(theme::ACCENT),
                         button(text("İptal").size(11).font(theme::FONT_UI_MEDIUM))
-                            .padding([4, 9])
+                            .padding([4, 10])
                             .style(theme::danger_button_style)
                             .on_press(Message::CancelLocalDownload),
                     ]
@@ -441,8 +435,14 @@ pub fn view_models_page(app: &KayrivaApp) -> Element<'_, Message> {
                     .align_y(Alignment::Center),
                     iced::widget::progress_bar(0.0..=100.0, pct)
                         .girth(6.0),
+                    text(format!(
+                        "{pct:.0}% · {done_gb:.2}/{total_gb:.2} GB{speed_tag}{eta_tag}"
+                    ))
+                    .size(11)
+                    .font(theme::FONT_MONO)
+                    .color(theme::ACCENT),
                 ]
-                .spacing(6),
+                .spacing(5),
             )
             .padding([10, 12])
             .width(Length::Fill)

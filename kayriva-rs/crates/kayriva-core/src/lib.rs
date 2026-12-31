@@ -1354,7 +1354,7 @@ Başarılar!"#;
         );
         assert!(gpu_args.windows(2).any(|w| w == ["--n-gpu-layers", "auto"]));
         assert!(gpu_args.windows(2).any(|w| w == ["--fit", "on"]));
-        assert!(gpu_args.windows(2).any(|w| w == ["--fit-target", "512"]));
+        assert!(gpu_args.windows(2).any(|w| w == ["--fit-target", "256"]));
     }
 
     #[test]
@@ -1605,6 +1605,20 @@ Başarılar!"#;
         let mm = vision.mmproj.as_ref().unwrap();
         assert!(!mm.filename.is_empty());
         assert!(mm.size_bytes > 0);
+    }
+
+    #[test]
+    fn html_extractor_strips_wikipedia_json_and_boilerplate() {
+        let html = "<html><body>\
+            <div>İçeriğe atla</div>\
+            <div>Vikipedi, özgür ansiklopedi</div>\
+            <div>{\"tarz\":{\"wt\":\"[[Pop müzik|pop]]\"}}</div>\
+            <p>Rust güvenli ve hızlı bir sistem programlama dilidir.</p>\
+            </body></html>";
+        let out = extract_readable_html_text(html, 500);
+        assert!(out.contains("Rust güvenli ve hızlı"));
+        assert!(!out.contains("\"wt\":"));
+        assert!(!out.contains("İçeriğe atla"));
     }
 
     #[test]

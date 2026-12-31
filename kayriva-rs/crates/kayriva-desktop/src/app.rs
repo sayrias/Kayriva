@@ -696,7 +696,7 @@ impl KayrivaApp {
                         messages: vec![
                             serde_json::json!({
                                 "role": "system",
-                                "content": "Convert the user message into one concise web search query (2 to 6 keywords, same language as the user). Output ONLY the search query, no quotes or explanations."
+                                "content": "Decide if the user message needs live web search. If NO (greetings, casual chat, continuations, simple math/facts), output ONLY: NONE. Otherwise output ONLY one concise web search query (2 to 6 keywords, same language as the user), no quotes or explanations."
                             }),
                             serde_json::json!({
                                 "role": "user",
@@ -714,7 +714,13 @@ impl KayrivaApp {
                     )
                     .await
                     {
-                        Ok(Ok(raw)) => sanitize_planned_query(&raw, &search_query),
+                        Ok(Ok(raw)) => {
+                            let clean = raw.trim().to_ascii_uppercase();
+                            if clean == "NONE" || clean.starts_with("NONE ") || clean == "YOK" {
+                                return (q, Ok(Vec::new()), Vec::new());
+                            }
+                            sanitize_planned_query(&raw, &search_query)
+                        }
                         _ => search_query.clone(),
                     }
                 } else {
@@ -755,7 +761,7 @@ impl KayrivaApp {
                         if !allow_page_fetch(&mut fetched_at, std::time::Instant::now()) {
                             break;
                         }
-                        let excerpt = fetch_page_text(&client, &h.url, 2_500).await;
+                        let excerpt = fetch_page_text(&client, &h.url, 4_000).await;
                         pages.push((h.url.clone(), excerpt));
                     }
                 }
@@ -2366,6 +2372,12 @@ impl KayrivaApp {
                 pages,
             } => {
                 let web_ctx = match result {
+                    Ok(results) if results.is_empty() => {
+                        if let Some(last) = self.messages.last_mut().filter(|m| m.role == "assistant") {
+                            last.activity_groups.retain(|g| !g.title.starts_with("Web aranıyor"));
+                        }
+                        None
+                    }
                     Ok(results) => {
                         let mut ctx = format_web_context(&prompt, &results);
                         if let Some(last) = self.messages.last_mut().filter(|m| m.role == "assistant") {
@@ -2403,7 +2415,7 @@ impl KayrivaApp {
                                                 line_range: None,
                                                 added: None,
                                                 removed: None,
-                                                detail: excerpt.chars().take(240).collect(),
+                                                detail: excerpt.chars().take(600).collect(),
                                                 expanded: false,
                                                 done: true,
                                             });
@@ -2578,6 +2590,7 @@ impl KayrivaApp {
                             });
                             self.messages.push(starting_msg);
                             self.streaming = true;
+                            self.stream_started_at = Some(Instant::now());
                             self.local_engine_busy = true;
                             self.pending_local_prompt = Some(prompt);
                             self.status_line = "Yerel llama.cpp motoru yükleniyor…".to_string();
@@ -2613,7 +2626,8 @@ impl KayrivaApp {
 
                 let do_web_search = (self.settings.web_search_enabled
                     || self.active_workflow_mode.as_deref() == Some("browser"))
-                    && !should_skip_web_search(&prompt);
+                    && !should_skip_web_search(&prompt)
+                    && !should_skip_web_search(&refine_search_query(&prompt));
 
                 let mut initial_msg = UiMessage::assistant("", "");
                 initial_msg.activity_root_expanded = do_web_search;
@@ -2674,22 +2688,36 @@ impl KayrivaApp {
                     }
                     Ok(SseEvent::Content(chunk)) => {
                         let last = self.ensure_assistant_tail();
-                        for g in &mut last.activity_groups {
-                            if g.title.starts_with("Yerel motor başlatılıyor") {
-                                g.title = g.title.replacen("Yerel motor başlatılıyor", "Yerel motor hazır", 1);
-                                g.expanded = false;
-                                for it in &mut g.items {
-                                    it.done = true;
+                        last.activity_groups.retain(|g| {
+                            !g.title.starts_with("Yerel motor başlatılıyor")
+                                && !g.title.starts_with("Yerel motor hazır")
+                                && !g.title.starts_with("Model hazırlanıyor")
+                                && !g.title.starts_with("Model hazır")
+                        });
+                        last.content.push_str(&chunk);
+                        // Split inline <think>...</think> blocks emitted inside content into live reasoning.
+                        while let Some(s_pos) = last.content.find("<think>") {
+                            let after_open = s_pos + 7;
+                            if let Some(rel_close) = last.content[after_open..].find("</think>") {
+                                let think_body: String = last.content
+                                    .drain(after_open..after_open + rel_close)
+                                    .collect();
+                                last.content.drain(s_pos..s_pos + 7);
+                                if let Some(end_tag) = last.content[s_pos..].find("</think>") {
+                                    last.content.drain(s_pos + end_tag..s_pos + end_tag + 8);
                                 }
-                            } else if g.title.starts_with("Model hazırlanıyor") {
-                                g.title = g.title.replacen("Model hazırlanıyor", "Model hazır", 1);
-                                g.expanded = false;
-                                for it in &mut g.items {
-                                    it.done = true;
+                                if !think_body.trim().is_empty() {
+                                    let was_empty = last.reasoning.is_empty();
+                                    last.reasoning.push_str(&think_body);
+                                    if was_empty {
+                                        last.activity_root_expanded = true;
+                                        last.reasoning_expanded = true;
+                                    }
                                 }
+                            } else {
+                                break;
                             }
                         }
-                        last.content.push_str(&chunk);
                         last.reparse();
                     }
                     Ok(SseEvent::ToolCallDelta {
@@ -5428,24 +5456,16 @@ impl KayrivaApp {
                         );
                         self.status_line = format!("Yerel motor hazır: {}", short_model_basename(&model));
                         if let Some(last) = self.messages.last_mut().filter(|m| m.role == "assistant") {
-                            for g in &mut last.activity_groups {
-                                if g.title.starts_with("Yerel motor başlatılıyor") {
-                                    g.title = g.title.replacen(
-                                        "Yerel motor başlatılıyor",
-                                        "Yerel motor hazır",
-                                        1,
-                                    );
-                                    g.expanded = false;
-                                    for it in &mut g.items {
-                                        it.done = true;
-                                    }
-                                }
-                            }
+                            last.activity_groups.retain(|g| {
+                                !g.title.starts_with("Yerel motor başlatılıyor")
+                                    && !g.title.starts_with("Yerel motor hazır")
+                            });
                         }
                         if let Some(prompt) = pending {
                             let do_web = (self.settings.web_search_enabled
                                 || self.active_workflow_mode.as_deref() == Some("browser"))
-                                && !should_skip_web_search(&prompt);
+                                && !should_skip_web_search(&prompt)
+                                && !should_skip_web_search(&refine_search_query(&prompt));
                             if do_web {
                                 return self.spawn_web_search_task(prompt);
                             }

@@ -95,69 +95,75 @@ pub async fn download_parallel_logged(
     let mut supports_range = false;
     let mut effective_url = spec.url.clone();
     let origin_host = short_host(&spec.url);
-    emit_log(
-        log_tx.as_ref(),
-        format!("HEAD {origin_host} → {}", spec.dest.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
-    );
-    match apply_auth(
-        client
-            .head(&spec.url)
-            .timeout(std::time::Duration::from_secs(15))
-            .header("User-Agent", "Kayriva/2.0"),
-        spec.bearer_token.as_deref(),
-    )
-    .send()
-    .await
-    {
-        Ok(head) => {
-            let final_host = short_host(head.url().as_str());
-            let status = head.status();
-            if status.is_success() {
-                effective_url = head.url().to_string();
-                supports_range = head
-                    .headers()
-                    .get(reqwest::header::ACCEPT_RANGES)
-                    .and_then(|v| v.to_str().ok())
-                    .map(|v| v.to_ascii_lowercase().contains("bytes"))
-                    .unwrap_or(false);
-                if total_size == 0 {
-                    total_size = head
+    let skip_head = total_size > 0 && origin_host.contains("huggingface.co");
+    if !skip_head {
+        emit_log(
+            log_tx.as_ref(),
+            format!(
+                "HEAD {origin_host} → {}",
+                spec.dest.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
+            ),
+        );
+        match apply_auth(
+            client
+                .head(&spec.url)
+                .timeout(std::time::Duration::from_secs(4))
+                .header("User-Agent", "Kayriva/2.0"),
+            spec.bearer_token.as_deref(),
+        )
+        .send()
+        .await
+        {
+            Ok(head) => {
+                let final_host = short_host(head.url().as_str());
+                let status = head.status();
+                if status.is_success() {
+                    effective_url = head.url().to_string();
+                    supports_range = head
                         .headers()
-                        .get(reqwest::header::CONTENT_LENGTH)
+                        .get(reqwest::header::ACCEPT_RANGES)
                         .and_then(|v| v.to_str().ok())
-                        .and_then(|v| v.parse::<u64>().ok())
-                        .unwrap_or(0);
-                }
-                if final_host != origin_host {
-                    emit_log(
-                        log_tx.as_ref(),
-                        format!(
-                            "Yönlendirildi → {final_host} (HTTP {status}, {:.2} GB, Range: {})",
-                            total_size as f64 / (1024.0 * 1024.0 * 1024.0),
-                            if supports_range { "evet" } else { "hayır" }
-                        ),
-                    );
+                        .map(|v| v.to_ascii_lowercase().contains("bytes"))
+                        .unwrap_or(false);
+                    if total_size == 0 {
+                        total_size = head
+                            .headers()
+                            .get(reqwest::header::CONTENT_LENGTH)
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|v| v.parse::<u64>().ok())
+                            .unwrap_or(0);
+                    }
+                    if final_host != origin_host {
+                        emit_log(
+                            log_tx.as_ref(),
+                            format!(
+                                "Yönlendirildi → {final_host} (HTTP {status}, {:.2} GB, Range: {})",
+                                total_size as f64 / (1024.0 * 1024.0 * 1024.0),
+                                if supports_range { "evet" } else { "hayır" }
+                            ),
+                        );
+                    } else {
+                        emit_log(
+                            log_tx.as_ref(),
+                            format!(
+                                "Bağlandı: {final_host} (HTTP {status}, Range: {})",
+                                if supports_range { "evet" } else { "hayır" }
+                            ),
+                        );
+                    }
                 } else {
                     emit_log(
                         log_tx.as_ref(),
-                        format!(
-                            "Bağlandı: {final_host} (HTTP {status}, Range: {})",
-                            if supports_range { "evet" } else { "hayır" }
-                        ),
+                        format!("HEAD uyarısı: HTTP {status} ({final_host}) — doğrudan GET denenecek."),
                     );
                 }
-            } else {
+            }
+            Err(e) => {
                 emit_log(
                     log_tx.as_ref(),
-                    format!("HEAD uyarısı: HTTP {status} ({final_host}) — doğrudan GET denenecek."),
+                    format!("HEAD atlandı ({origin_host}): {e} — GET denenecek."),
                 );
             }
-        }
-        Err(e) => {
-            emit_log(
-                log_tx.as_ref(),
-                format!("HEAD zaman aşımı/hatası ({origin_host}): {e} — GET denenecek."),
-            );
         }
     }
 

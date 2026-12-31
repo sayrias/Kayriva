@@ -927,6 +927,21 @@ pub fn extract_readable_html_text(html: &str, max_chars: usize) -> String {
         if norm.is_empty() {
             continue;
         }
+        let low = norm.to_lowercase().replace('\u{307}', "");
+        if matches!(
+            low.as_str(),
+            "içeriğe atla"
+                | "icerige atla"
+                | "vikipedi, özgür ansiklopedi"
+                | "jump to content"
+                | "from wikipedia, the free encyclopedia"
+        ) || norm.contains("\"wt\":")
+            || norm.contains("{\"parts\":")
+            || norm.contains("data-mw")
+            || (norm.contains("[[") && norm.contains("]]"))
+        {
+            continue;
+        }
         let len = norm.chars().count();
         if total + len > max_chars {
             let remain = max_chars.saturating_sub(total);

@@ -263,7 +263,7 @@ pub fn build_llama_server_args(
     };
     let low_mem = settings.memory_profile == "low_memory";
     let ctx = if settings.context == 0 {
-        16384
+        8192
     } else {
         settings.context
     };
@@ -297,11 +297,11 @@ pub fn build_llama_server_args(
         "--no-webui".to_string(),
     ];
     if gpu_auto_fit {
-        // Fill GPU VRAM first with a 512 MiB safety margin before spilling leftovers to RAM.
+        // Fill GPU VRAM aggressively (256 MiB safety margin) before spilling leftovers to RAM.
         args.push("--fit".to_string());
         args.push("on".to_string());
         args.push("--fit-target".to_string());
-        args.push("512".to_string());
+        args.push("256".to_string());
     } else if settings.acceleration == "cpu" {
         args.push("--device".to_string());
         args.push("none".to_string());
