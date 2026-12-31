@@ -221,6 +221,34 @@ pub fn view_models_page(app: &KayrivaApp) -> Element<'_, Message> {
 
     let mut content = Column::new().spacing(10).width(Length::Fill);
     content = content.push(header);
+    if app.models_advanced_open {
+        content = content.push(
+            container(
+                row![
+                    svg_icon("globe", "#cbb8f4", 13.5),
+                    text_input(
+                        "Hugging Face GGUF deposu (ör. bartowski/Qwen2.5-7B-Instruct-GGUF)…",
+                        &app.hf_sync_repo_draft,
+                    )
+                    .on_input(Message::HfSyncRepoChanged)
+                    .on_submit(Message::SyncHfCatalog)
+                    .size(12.5)
+                    .padding([6, 10])
+                    .width(Length::Fill)
+                    .style(theme::input_style),
+                    button(text("Canlı çek").size(12).font(theme::FONT_UI_MEDIUM))
+                        .padding([6, 12])
+                        .style(theme::primary_button_style)
+                        .on_press(Message::SyncHfCatalog),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([8, 12])
+            .width(Length::Fill)
+            .style(theme::card_style),
+        );
+    }
     if app.show_add_local_model {
         content = content.push(
             container(

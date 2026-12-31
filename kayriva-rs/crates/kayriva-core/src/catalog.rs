@@ -655,3 +655,110 @@ pub fn discover_local_mcp_configs(paths: &[std::path::PathBuf]) -> Vec<serde_jso
     }
     out
 }
+
+/// Parses verified `.gguf` variants from a Hugging Face `/api/models/{repo}?blobs=true` JSON response.
+pub fn parse_hf_gguf_variants(repo: &str, api_json: &serde_json::Value) -> Vec<CatalogModel> {
+    let revision = api_json
+        .get("sha")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let license = api_json
+        .get("cardData")
+        .and_then(|c| c.get("license"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown")
+        .to_string();
+    let brand = repo.split('/').next().unwrap_or("community").to_string();
+    let mut out = Vec::new();
+    let Some(siblings) = api_json.get("siblings").and_then(|v| v.as_array()) else {
+        return out;
+    };
+    for s in siblings {
+        let Some(filename) = s.get("rfilename").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let lower = filename.to_ascii_lowercase();
+        if !lower.ends_with(".gguf") || lower.contains("mmproj") {
+            continue;
+        }
+        let lfs = s.get("lfs");
+        let size_bytes = lfs
+            .and_then(|l| l.get("size"))
+            .or_else(|| s.get("size"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let sha256 = lfs
+            .and_then(|l| l.get("sha256"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let base_name = filename.trim_end_matches(".gguf").trim_end_matches(".GGUF");
+        let quant = base_name
+            .rsplit(['-', '.'])
+            .next()
+            .unwrap_or("GGUF")
+            .to_string();
+        let approx_gb = if size_bytes > 0 {
+            (size_bytes as f64 / (1024.0 * 1024.0 * 1024.0) * 100.0).round() / 100.0
+        } else {
+            0.0
+        };
+        let id = format!(
+            "hf-{}-{}",
+            repo.replace('/', "-").to_ascii_lowercase(),
+            base_name.to_ascii_lowercase()
+        );
+        out.push(CatalogModel {
+            id,
+            name: base_name.to_string(),
+            repo: repo.to_string(),
+            filename: filename.to_string(),
+            remote_filename: filename.to_string(),
+            quant,
+            approx_gb,
+            params_b: None,
+            quality: "Hugging Face live".to_string(),
+            license: license.clone(),
+            category: "Synced".to_string(),
+            brand: brand.clone(),
+            capabilities: vec!["chat".to_string()],
+            size_bytes,
+            sha256,
+            revision: revision.clone(),
+            format: "gguf".to_string(),
+            tier: "community".to_string(),
+            parts: Vec::new(),
+        });
+    }
+    out
+}
+
+/// Fetches verified GGUF file metadata for a Hugging Face `owner/repo` slug.
+pub async fn sync_hf_repo_models(
+    client: &reqwest::Client,
+    repo: &str,
+) -> Result<Vec<CatalogModel>, String> {
+    let clean = repo.trim();
+    let slug = crate::updater::validate_repo_slug(clean)?;
+    let url = format!("https://huggingface.co/api/models/{slug}?blobs=true");
+    let resp = client
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(15))
+        .header("User-Agent", "Kayriva/2.0 (catalog-sync)")
+        .send()
+        .await
+        .map_err(|e| format!("Hugging Face bağlantı hatası: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Hugging Face HTTP {} döndürdü.", resp.status()));
+    }
+    let val: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Hugging Face JSON hatası: {e}"))?;
+    let models = parse_hf_gguf_variants(&slug, &val);
+    if models.is_empty() {
+        return Err("Bu depoda indirilebilir GGUF dosyası bulunamadı.".to_string());
+    }
+    Ok(models)
+}

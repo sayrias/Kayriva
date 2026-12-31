@@ -261,6 +261,20 @@ pub fn t(lang: &str, tr: &'static str) -> &'static str {
         "Uzak sunucular" => "Remote servers",
         "Katalog" => "Catalog",
 
+        // Wave 56 — Web search, local engine & memory controls
+        "Web araması" => "Web search",
+        "Yerel motor" => "Local engine",
+        "Çalışma motoru kurulumu" => "Runtime installation",
+        "Kontrol et" => "Check",
+        "Yükle" => "Load",
+        "Boşalt" => "Unload",
+
+        // Wave 57 — Updater, attachments & image viewer
+        "Ek dosya / Görsel" => "Attach file / Image",
+        "İndir ve doğrula" => "Download & verify",
+        "Klasörü aç" => "Open folder",
+        "Görsel görüntüleyici" => "Image viewer",
+
         _ => tr,
     }
 }

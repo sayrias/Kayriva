@@ -1,20 +1,31 @@
+pub mod attachments;
 pub mod catalog;
 pub mod config;
 pub mod downloader;
 pub mod inference;
+pub mod local_engine;
 pub mod mcp;
+pub mod process_util;
 pub mod slash;
 pub mod sse;
 pub mod storage;
 pub mod study;
 pub mod tasks;
+pub mod updater;
+pub mod web_search;
 pub mod workspace;
+
+pub use attachments::{
+    encode_base64, extract_office_text, extract_office_xml_text, is_image_path,
+    load_chat_attachment, AttachmentKind, ChatAttachment,
+};
 
 pub use catalog::{
     assess_extension_trust, assess_mcp_spec_trust, assess_skill_trust,
     discover_local_mcp_configs, discover_local_skills, fetch_official_mcp_registry, load_catalog,
-    load_extension_catalog, load_verified_skill_hashes, parse_mcp_registry_response, CatalogModel,
-    ExtensionEntry, ModelPart, SkillEntry, TrustAssessment, TrustTier,
+    load_extension_catalog, load_verified_skill_hashes, parse_hf_gguf_variants,
+    parse_mcp_registry_response, sync_hf_repo_models, CatalogModel, ExtensionEntry, ModelPart,
+    SkillEntry, TrustAssessment, TrustTier,
 };
 pub use config::{parse_colab_snippet, ColabSnippet, RemoteServerEntry, Settings};
 pub use downloader::{download_parallel, DownloadError, DownloadPhase, DownloadProgress, DownloadSpec};
@@ -22,7 +33,13 @@ pub use inference::{
     complete_chat_once, run_parallel_subagents, stream_chat, ChatRequest, InferenceError,
     RemoteAgentClient, SubagentResult, SubagentSpec,
 };
+pub use local_engine::{
+    build_llama_server_args, current_arch_key, current_os_key, engine_executable_name,
+    find_local_engine_binary, install_local_engine, lookup_engine_package, start_local_engine,
+    EnginePackage, LocalEngineHandle, ENGINE_VERSION,
+};
 pub use mcp::{McpError, McpStdioClient};
+pub use process_util::{suppress_console, suppress_console_tokio};
 pub use slash::{CascadeOption, CascadeStep, SlashItem, SlashKind, SlashRegistry};
 pub use sse::{SseEvent, SseParser};
 pub use storage::{
@@ -41,6 +58,15 @@ pub use study::{
     FlashcardDeck, MindmapBranch, MindmapDeck, NotebookSectionDraft, QuizDeck, QuizQuestion,
 };
 pub use tasks::{send_desktop_notification, TaskKind, TaskRegistry, TaskSnapshot, TaskState};
+pub use updater::{
+    check_github_update, download_verified_update, parse_semver, parse_sha256sums_for,
+    select_platform_asset, validate_repo_slug, SemVer, UpdateAsset, UpdateCheckOutcome,
+    UpdateReleaseInfo, DEFAULT_UPDATE_REPO,
+};
+pub use web_search::{
+    extract_readable_html_text, fetch_page_text, format_web_context, is_public_web_url,
+    parse_duckduckgo_html, search_web_real, WebSearchResult,
+};
 pub use workspace::{
     builtin_coding_tools_schema, capture_workspace_checkpoint, create_git_worktree, edit_text_file,
     export_git_patch, git_diff_summary, load_checkpoints, parse_git_numstat, read_text_file,
@@ -52,7 +78,7 @@ pub use workspace::{
 mod tests {
     use super::*;
     use std::collections::HashMap;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn parses_openai_sse_reasoning_content_and_done() {
@@ -1262,5 +1288,182 @@ Başarılar!"#;
         let nb = store.create_notebook("Eski").unwrap();
         store.rename_notebook(&nb.id, "Yeni Başlık").unwrap();
         assert_eq!(store.list_notebooks().unwrap()[0].title, "Yeni Başlık");
+    }
+
+    #[test]
+    fn web_search_parses_duckduckgo_html_and_rejects_private_urls() {
+        let html = r#"
+            <div class="result">
+              <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Frust-lang.org%2F&amp;rut=abc">Rust &amp; Friends</a>
+              <a class="result__snippet">A fast &amp; reliable language.</a>
+            </div>
+            <div class="result">
+              <a class="result__a" href="http://127.0.0.1:8080/secret">Internal</a>
+              <a class="result__snippet">Should be rejected.</a>
+            </div>
+        "#;
+        let parsed = parse_duckduckgo_html(html);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].url, "https://rust-lang.org/");
+        assert_eq!(parsed[0].title, "Rust & Friends");
+        assert!(parsed[0].snippet.contains("reliable"));
+        assert!(!is_public_web_url("http://127.0.0.1:8000/v1"));
+        assert!(!is_public_web_url("http://192.168.1.5/admin"));
+        assert!(is_public_web_url("https://doc.rust-lang.org/book/"));
+    }
+
+    #[test]
+    fn local_engine_command_applies_memory_and_speed_settings() {
+        let mut settings = Settings::default();
+        settings.context = 8192;
+        settings.threads = 6;
+        settings.acceleration = "cpu".to_string();
+        settings.kv_cache = "q8_0".to_string();
+        settings.memory_profile = "low_memory".to_string();
+        let args = build_llama_server_args(
+            Path::new("/tmp/model.gguf"),
+            "127.0.0.1",
+            18080,
+            "sk-test",
+            &settings,
+        );
+        assert!(args.windows(2).any(|w| w == ["--ctx-size", "8192"]));
+        assert!(args.windows(2).any(|w| w == ["--threads", "6"]));
+        assert!(args.windows(2).any(|w| w == ["--n-gpu-layers", "0"]));
+        assert!(args.windows(2).any(|w| w == ["--cache-type-k", "q8_0"]));
+        assert!(args.windows(2).any(|w| w == ["--flash-attn", "on"]));
+        assert!(args.windows(2).any(|w| w == ["--batch-size", "128"]));
+    }
+
+    #[test]
+    fn local_engine_manifest_contains_pinned_linux_and_windows_packages() {
+        let pkg = lookup_engine_package("windows", "x86_64", "cpu")
+            .expect("windows x86_64 cpu package pinned");
+        assert_eq!(pkg.version, "b11412");
+        assert_eq!(pkg.sha256.len(), 64);
+        assert!(lookup_engine_package("linux", "x86_64", "vulkan").is_some());
+    }
+
+    #[test]
+    fn updater_semver_orders_prereleases_and_selects_platform_assets() {
+        let v_beta2 = parse_semver("v2.0.0-beta.2").unwrap();
+        let v_beta10 = parse_semver("2.0.0-beta.10").unwrap();
+        let v_stable = parse_semver("2.0.0").unwrap();
+        assert!(v_beta2 < v_beta10);
+        assert!(v_beta10 < v_stable);
+        assert!(parse_semver("not-a-version").is_none());
+
+        let assets = vec![
+            UpdateAsset {
+                name: "Kayriva-2.0.0-x86_64.AppImage".into(),
+                url: "https://github.com/sayrias/Kayriva/releases/download/v2.0.0/Kayriva-2.0.0-x86_64.AppImage".into(),
+                size: 100,
+            },
+            UpdateAsset {
+                name: "Kayriva-2.0.0-x86_64-portable.exe".into(),
+                url: "https://github.com/sayrias/Kayriva/releases/download/v2.0.0/Kayriva-2.0.0-x86_64-portable.exe".into(),
+                size: 200,
+            },
+            UpdateAsset {
+                name: "Kayriva-2.0.0-x64-Setup.exe".into(),
+                url: "https://github.com/sayrias/Kayriva/releases/download/v2.0.0/Kayriva-2.0.0-x64-Setup.exe".into(),
+                size: 150,
+            },
+        ];
+        assert_eq!(
+            select_platform_asset(&assets, "linux", "x86_64", false).unwrap().name,
+            "Kayriva-2.0.0-x86_64.AppImage"
+        );
+        assert_eq!(
+            select_platform_asset(&assets, "windows", "x86_64", true).unwrap().name,
+            "Kayriva-2.0.0-x86_64-portable.exe"
+        );
+        assert_eq!(
+            select_platform_asset(&assets, "windows", "x86_64", false).unwrap().name,
+            "Kayriva-2.0.0-x64-Setup.exe"
+        );
+        assert_eq!(
+            parse_sha256sums_for(
+                "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789  Kayriva-2.0.0-x86_64.AppImage\n",
+                "Kayriva-2.0.0-x86_64.AppImage"
+            ),
+            Some("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789".to_string())
+        );
+    }
+
+    #[test]
+    fn web_search_extract_readable_html_strips_scripts_and_nav() {
+        let html = "<html><head><script>var bad=1;</script><style>.x{color:red}</style></head>\
+            <body><nav>Menu</nav><h1>Rust Async</h1><p>Tokio &amp; futures make I/O fast.</p>\
+            <footer>Copyright</footer></body></html>";
+        let txt = extract_readable_html_text(html, 500);
+        assert!(txt.contains("Rust Async"));
+        assert!(txt.contains("Tokio & futures"));
+        assert!(!txt.contains("var bad"));
+        assert!(!txt.contains("Menu"));
+        assert!(!txt.contains("Copyright"));
+    }
+
+    #[test]
+    fn attachments_loads_text_and_image_data_url_with_base64() {
+        let dir = std::env::temp_dir().join(format!("kayriva_att_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let txt_path = dir.join("note.md");
+        std::fs::write(&txt_path, "# Hello\nAttachment body").unwrap();
+        let txt_att = load_chat_attachment(&txt_path).unwrap();
+        assert_eq!(txt_att.kind, AttachmentKind::Text);
+        assert!(txt_att.extracted_text.unwrap().contains("Attachment body"));
+
+        let img_path = dir.join("pixel.png");
+        let png_bytes = [0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00];
+        std::fs::write(&img_path, png_bytes).unwrap();
+        let img_att = load_chat_attachment(&img_path).unwrap();
+        assert_eq!(img_att.kind, AttachmentKind::Image);
+        assert!(img_att.data_url.unwrap().starts_with("data:image/png;base64,"));
+
+        assert_eq!(encode_base64(b"Man"), "TWFu");
+        assert_eq!(encode_base64(b"Ma"), "TWE=");
+        assert_eq!(encode_base64(b"M"), "TQ==");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn office_xml_extractor_reads_docx_and_blocks_doctype_xxe() {
+        let xml = r#"<w:document><w:body><w:p><w:r><w:t>Merhaba</w:t></w:r><w:r><w:t> Kayriva</w:t></w:r></w:p></w:body></w:document>"#;
+        let text = extract_office_xml_text(xml, false, &[]).unwrap();
+        assert!(text.contains("Merhaba"));
+        assert!(text.contains("Kayriva"));
+
+        let xxe = r#"<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><w:t>&xxe;</w:t>"#;
+        assert!(extract_office_xml_text(xxe, false, &[]).is_err());
+    }
+
+    #[test]
+    fn hf_catalog_parser_extracts_verified_gguf_variants_from_api_json() {
+        let api_json = serde_json::json!({
+            "id": "example/Demo-7B-GGUF",
+            "sha": "abc123def456",
+            "cardData": {"license": "apache-2.0"},
+            "siblings": [
+                {
+                    "rfilename": "Demo-7B-Q4_K_M.gguf",
+                    "size": 4_500_000_000u64,
+                    "lfs": {
+                        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                        "size": 4_500_000_000u64
+                    }
+                },
+                {
+                    "rfilename": "README.md",
+                    "size": 1200
+                }
+            ]
+        });
+        let found = parse_hf_gguf_variants("example/Demo-7B-GGUF", &api_json);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].filename, "Demo-7B-Q4_K_M.gguf");
+        assert_eq!(found[0].revision, "abc123def456");
+        assert_eq!(found[0].license, "apache-2.0");
+        assert_eq!(found[0].sha256.len(), 64);
     }
 }

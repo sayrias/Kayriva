@@ -93,6 +93,12 @@ pub struct Settings {
     pub plan_mode: bool,
     #[serde(default = "default_true")]
     pub tools_enabled: bool,
+    #[serde(default)]
+    pub web_search_enabled: bool,
+    #[serde(default)]
+    pub searxng_url: String,
+    #[serde(default = "default_web_research_pages")]
+    pub web_research_pages: u32,
     #[serde(default = "default_context")]
     pub context: u32,
     #[serde(default = "default_max_tokens")]
@@ -175,6 +181,10 @@ pub struct Settings {
     pub mcp_servers: Vec<serde_json::Value>,
     #[serde(default)]
     pub skill_enabled: HashMap<String, bool>,
+}
+
+fn default_web_research_pages() -> u32 {
+    2
 }
 
 fn default_lang() -> String {
@@ -281,6 +291,9 @@ impl Default for Settings {
             deep_thinking: false,
             plan_mode: false,
             tools_enabled: true,
+            web_search_enabled: false,
+            searxng_url: String::new(),
+            web_research_pages: default_web_research_pages(),
             context: default_context(),
             max_tokens: default_max_tokens(),
             temperature: default_temp(),

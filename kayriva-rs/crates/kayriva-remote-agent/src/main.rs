@@ -486,7 +486,10 @@ async fn load_model(
         rt.push_log(format!("Starting {llama_bin} for {model_name}..."));
     }
 
-    let child = Command::new(&llama_bin)
+    let mut llama_cmd = Command::new(&llama_bin);
+    #[cfg(target_os = "windows")]
+    llama_cmd.creation_flags(0x0800_0000);
+    let child = llama_cmd
         .args([
             "-m",
             &model_path.to_string_lossy(),

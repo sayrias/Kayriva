@@ -895,7 +895,9 @@ impl HardwareProfile {
 
 fn probe_local_gpu() -> (Option<String>, f64, f64, f64) {
     // 1. NVIDIA via nvidia-smi (if present)
-    if let Ok(out) = std::process::Command::new("nvidia-smi")
+    let mut nvsmi = std::process::Command::new("nvidia-smi");
+    crate::process_util::suppress_console(&mut nvsmi);
+    if let Ok(out) = nvsmi
         .args([
             "--query-gpu=name,memory.used,memory.total",
             "--format=csv,noheader,nounits",

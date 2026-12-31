@@ -1,0 +1,468 @@
+//! Real web search (DuckDuckGo HTML + optional SearXNG JSON) with SSRF checks.
+//! Never fabricates or mocks search results; failures return explicit `Err`.
+
+use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebSearchResult {
+    pub title: String,
+    pub url: String,
+    pub snippet: String,
+}
+
+/// Rejects loopback, private, link-local, credential-bearing, and non-HTTP(S) URLs.
+pub fn is_public_web_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let lower = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    if lower.is_empty() || lower == "localhost" || lower.ends_with(".local") {
+        return false;
+    }
+    if let Ok(ip) = lower.parse::<IpAddr>() {
+        return is_global_ip(ip);
+    }
+    true
+}
+
+fn is_global_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || o[0] == 100 && (64..=127).contains(&o[1]))
+        }
+        IpAddr::V6(v6) => {
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80)
+        }
+    }
+}
+
+fn decode_html_entities(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(pos) = rest.find('&') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 1..];
+        if let Some(semi) = after.find(';') {
+            let ent = &after[..semi];
+            let replaced = match ent {
+                "amp" => Some("&".to_string()),
+                "lt" => Some("<".to_string()),
+                "gt" => Some(">".to_string()),
+                "quot" => Some("\"".to_string()),
+                "apos" | "#39" | "#x27" | "#X27" => Some("'".to_string()),
+                "nbsp" => Some(" ".to_string()),
+                _ => ent
+                    .strip_prefix("#x")
+                    .or_else(|| ent.strip_prefix("#X"))
+                    .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                    .and_then(char::from_u32)
+                    .map(|c| c.to_string())
+                    .or_else(|| {
+                        ent.strip_prefix('#')
+                            .and_then(|dec| dec.parse::<u32>().ok())
+                            .and_then(char::from_u32)
+                            .map(|c| c.to_string())
+                    }),
+            };
+            if let Some(ch) = replaced {
+                out.push_str(&ch);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_html_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    decode_html_entities(&out)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn extract_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let lower = tag.to_ascii_lowercase();
+    let needle = format!("{name}=");
+    let start = lower.find(&needle)? + needle.len();
+    let tail = &tag[start..];
+    let quote = tail.chars().next()?;
+    if quote == '"' || quote == '\'' {
+        let end = tail[1..].find(quote)?;
+        Some(&tail[1..1 + end])
+    } else {
+        let end = tail
+            .find(|c: char| c.is_whitespace() || c == '>')
+            .unwrap_or(tail.len());
+        Some(&tail[..end])
+    }
+}
+
+fn unwrap_ddg_href(raw_href: &str) -> String {
+    let decoded = decode_html_entities(raw_href.trim());
+    let normalized = if decoded.starts_with("//") {
+        format!("https:{decoded}")
+    } else {
+        decoded
+    };
+    if let Ok(parsed) = reqwest::Url::parse(&normalized) {
+        for (k, v) in parsed.query_pairs() {
+            if k == "uddg" && !v.is_empty() {
+                return v.into_owned();
+            }
+        }
+    }
+    normalized
+}
+
+/// Parses real DuckDuckGo HTML search result markup into public web sources.
+pub fn parse_duckduckgo_html(html: &str) -> Vec<WebSearchResult> {
+    let mut results: Vec<WebSearchResult> = Vec::new();
+    let mut rest = html;
+
+    while let Some(pos) = rest.find("result__a") {
+        let open_start = rest[..pos].rfind('<').unwrap_or(pos);
+        let Some(open_end_rel) = rest[open_start..].find('>') else {
+            break;
+        };
+        let open_tag = &rest[open_start..open_start + open_end_rel + 1];
+        let after_open = &rest[open_start + open_end_rel + 1..];
+        let Some(close_a_rel) = after_open.find("</a>") else {
+            break;
+        };
+        let title = strip_html_tags(&after_open[..close_a_rel]);
+        let after_a = &after_open[close_a_rel + 4..];
+
+        let url = extract_attr(open_tag, "href")
+            .map(unwrap_ddg_href)
+            .unwrap_or_default();
+
+        // Find optional snippet belonging to this result (before next result__a)
+        let next_a = after_a.find("result__a").unwrap_or(after_a.len());
+        let window = &after_a[..next_a];
+        let snippet = if let Some(sn_pos) = window.find("result__snippet") {
+            let sn_open_rel = window[sn_pos..].find('>').map(|i| sn_pos + i + 1);
+            if let Some(body_start) = sn_open_rel {
+                let tail = &window[body_start..];
+                let end = tail
+                    .find("</a>")
+                    .or_else(|| tail.find("</div>"))
+                    .unwrap_or(tail.len());
+                strip_html_tags(&tail[..end])
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+
+        if !url.is_empty() && is_public_web_url(&url) && !results.iter().any(|r| r.url == url) {
+            results.push(WebSearchResult {
+                title: if title.is_empty() { url.clone() } else { title },
+                url,
+                snippet,
+            });
+        }
+        rest = &after_a[next_a..];
+    }
+
+    results
+}
+
+/// Runs a real HTTP web search. Returns explicit `Err` when offline or when no results are returned.
+pub async fn search_web_real(
+    client: &reqwest::Client,
+    query: &str,
+    count: usize,
+    offline: bool,
+    searx_url: Option<&str>,
+) -> Result<Vec<WebSearchResult>, String> {
+    if offline {
+        return Err("Çevrimdışı modda web araması kapalı.".to_string());
+    }
+    let clean = query.trim();
+    if clean.is_empty() {
+        return Err("Arama sorgusu boş.".to_string());
+    }
+    let limit = count.clamp(1, 10);
+
+    if let Some(base) = searx_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let url = format!("{}/search", base.trim_end_matches('/'));
+        let resp = client
+            .get(&url)
+            .query(&[("q", clean), ("format", "json")])
+            .timeout(std::time::Duration::from_secs(12))
+            .header("User-Agent", "Kayriva/2.0 (desktop research)")
+            .send()
+            .await
+            .map_err(|e| format!("SearXNG bağlantı hatası: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("SearXNG HTTP {} hatası.", resp.status()));
+        }
+        let body: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("SearXNG JSON hatası: {e}"))?;
+        let mut results = Vec::new();
+        if let Some(items) = body.get("results").and_then(|v| v.as_array()) {
+            for item in items {
+                let u = item
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if !is_public_web_url(&u) {
+                    continue;
+                }
+                let t = item
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&u)
+                    .trim()
+                    .to_string();
+                let s = item
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                results.push(WebSearchResult {
+                    title: t,
+                    url: u,
+                    snippet: s,
+                });
+                if results.len() >= limit {
+                    break;
+                }
+            }
+        }
+        if results.is_empty() {
+            return Err("SearXNG bu sorgu için sonuç döndürmedi.".to_string());
+        }
+        return Ok(results);
+    }
+
+    let resp = client
+        .get("https://html.duckduckgo.com/html/")
+        .query(&[("q", clean)])
+        .timeout(std::time::Duration::from_secs(12))
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (compatible; Kayriva/2.0; +https://github.com/sayrias/Kayriva)",
+        )
+        .send()
+        .await
+        .map_err(|e| format!("Web arama bağlantı hatası: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Arama sağlayıcısı HTTP {} döndürdü.",
+            resp.status()
+        ));
+    }
+    let html = resp
+        .text()
+        .await
+        .map_err(|e| format!("Arama yanıtı okunamadı: {e}"))?;
+    let mut results = parse_duckduckgo_html(&html);
+    if results.is_empty() {
+        return Err(
+            "Arama sonucu alınamadı (sağlayıcı bot doğrulaması istemiş veya boş dönmüş olabilir)."
+                .to_string(),
+        );
+    }
+    results.truncate(limit);
+    Ok(results)
+}
+
+/// Formats verified search results for injection into the outgoing system prompt.
+pub fn format_web_context(query: &str, results: &[WebSearchResult]) -> String {
+    let mut out = format!(
+        "Aşağıdaki kaynaklar \"{query}\" sorgusu için gerçekten web aramasından alındı. Yalnızca bu kaynaklara ve URL'lere atıf yap; uydurma bağlantı ekleme:\n"
+    );
+    for (idx, r) in results.iter().enumerate() {
+        out.push_str(&format!(
+            "\n[{}] {}\nURL: {}\nÖzet: {}\n",
+            idx + 1,
+            r.title,
+            r.url,
+            if r.snippet.is_empty() { "(özet yok)" } else { &r.snippet }
+        ));
+    }
+    out
+}
+
+/// Strips non-content blocks (`script`, `style`, `nav`, `footer`, `noscript`, `svg`, `header`)
+/// and extracts clean readable plain text up to `max_chars`.
+pub fn extract_readable_html_text(html: &str, max_chars: usize) -> String {
+    let lower = html.to_ascii_lowercase();
+    let skip_tags = ["script", "style", "nav", "footer", "noscript", "svg", "header"];
+    let mut cleaned = String::with_capacity(html.len());
+    let mut idx = 0usize;
+    let bytes = html.as_bytes();
+    let low_bytes = lower.as_bytes();
+
+    while idx < bytes.len() {
+        if bytes[idx] == b'<' {
+            let mut matched_skip = false;
+            for tag in skip_tags {
+                let open = format!("<{tag}");
+                if low_bytes[idx..].starts_with(open.as_bytes()) {
+                    let after = idx + open.len();
+                    let boundary = after >= low_bytes.len()
+                        || matches!(low_bytes[after], b'>' | b' ' | b'\n' | b'\r' | b'\t' | b'/');
+                    if boundary {
+                        let close = format!("</{tag}>");
+                        if let Some(rel_end) = lower[after..].find(&close) {
+                            idx = after + rel_end + close.len();
+                        } else {
+                            idx = bytes.len();
+                        }
+                        cleaned.push(' ');
+                        matched_skip = true;
+                        break;
+                    }
+                }
+            }
+            if matched_skip {
+                continue;
+            }
+            if let Some(rel_gt) = html[idx..].find('>') {
+                cleaned.push('\n');
+                idx += rel_gt + 1;
+                continue;
+            }
+        }
+        let ch = html[idx..].chars().next().unwrap();
+        cleaned.push(ch);
+        idx += ch.len_utf8();
+    }
+
+    let decoded = decode_html_entities(&cleaned);
+    let mut lines = Vec::new();
+    let mut total = 0usize;
+    for line in decoded.lines() {
+        let norm = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if norm.is_empty() {
+            continue;
+        }
+        let len = norm.chars().count();
+        if total + len > max_chars {
+            let remain = max_chars.saturating_sub(total);
+            if remain > 0 {
+                lines.push(norm.chars().take(remain).collect::<String>());
+            }
+            break;
+        }
+        total += len + 1;
+        lines.push(norm);
+    }
+    lines.join("\n")
+}
+
+/// Fetches a public HTML, plain-text, or PDF URL with per-hop SSRF validation and bounded size.
+pub async fn fetch_page_text(
+    client: &reqwest::Client,
+    url: &str,
+    max_chars: usize,
+) -> Result<String, String> {
+    use futures_util::StreamExt;
+    let mut current = url.trim().to_string();
+    let no_redir = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap_or_else(|_| client.clone());
+
+    for _ in 0..4 {
+        if !is_public_web_url(&current) {
+            return Err("Kaynak okuma yalnızca genel web adresleri içindir.".to_string());
+        }
+        let resp = no_redir
+            .get(&current)
+            .header("User-Agent", "Kayriva/2.0 (desktop research)")
+            .send()
+            .await
+            .map_err(|e| format!("Sayfa bağlantı hatası: {e}"))?;
+        if resp.status().is_redirection() {
+            let Some(loc) = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()) else {
+                return Err("Geçersiz yönlendirme yanıtı.".to_string());
+            };
+            let base = reqwest::Url::parse(&current).map_err(|_| "Geçersiz URL.".to_string())?;
+            let next = base.join(loc).map_err(|_| "Geçersiz yönlendirme URL'si.".to_string())?;
+            current = next.to_string();
+            continue;
+        }
+        if !resp.status().is_success() {
+            return Err(format!("Sayfa HTTP {} döndürdü.", resp.status()));
+        }
+        let ctype = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let is_pdf = ctype.contains("application/pdf");
+        let is_text = ctype.contains("text/html")
+            || ctype.contains("text/plain")
+            || ctype.contains("application/xhtml");
+        if !is_pdf && !is_text {
+            return Err("Desteklenmeyen sayfa içerik türü.".to_string());
+        }
+        let limit_bytes = if is_pdf { 8_000_000 } else { 750_000 };
+        let mut buf = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let piece = chunk.map_err(|e| format!("Akış okuma hatası: {e}"))?;
+            buf.extend_from_slice(&piece);
+            if buf.len() >= limit_bytes {
+                break;
+            }
+        }
+        let text = if is_pdf {
+            crate::study::extract_pdf_text_embedded(&buf)?
+        } else {
+            let raw = String::from_utf8_lossy(&buf);
+            extract_readable_html_text(&raw, max_chars)
+        };
+        if text.trim().is_empty() {
+            return Err("Sayfadan okunabilir metin çıkarılamadı.".to_string());
+        }
+        return Ok(text.chars().take(max_chars).collect());
+    }
+    Err("Çok fazla yönlendirme (maks 4).".to_string())
+}

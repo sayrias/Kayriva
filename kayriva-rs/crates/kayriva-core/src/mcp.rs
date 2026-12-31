@@ -34,6 +34,7 @@ impl McpStdioClient {
         env: &HashMap<String, String>,
     ) -> Result<Self, McpError> {
         let mut cmd = Command::new(program);
+        crate::process_util::suppress_console_tokio(&mut cmd);
         cmd.args(args)
             .envs(env)
             .stdin(Stdio::piped())

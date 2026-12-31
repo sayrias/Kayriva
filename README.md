@@ -8,7 +8,7 @@
 
 Bring local models, optional remote GPU servers, structured notebooks, and project files together in a single fast desktop application. All local inference, chats, notebooks, and usage history stay on your computer.
 
-**v2.0.0-beta.1 · Rust Native (`iced`) · Linux · Windows · English · Türkçe**
+**v2.0.0-beta.2 · Rust Native (`iced`) · Linux · Windows · English · Türkçe**
 
 <p>
   <a href="#get-started"><img src="docs/assets/nav-start.svg" width="260" alt="Get started — Setup and your first chat" /></a>
@@ -43,15 +43,15 @@ Model weights and runtime binaries are downloaded separately from the applicatio
 
 ## Get started
 
-### Download prebuilt packages (`v2.0.0-beta.1`)
+### Download prebuilt packages (`v2.0.0-beta.2`)
 
 | Platform | File | Type |
 | --- | --- | --- |
-| **Linux (universal)** | `Kayriva-2.0.0-beta.1-x86_64.AppImage` | Portable Type 2 AppImage (16.88 MiB, no install) |
-| **Debian / Ubuntu** | `kayriva_2.0.0~beta.1_amd64.deb` | Installer package with desktop entry & icon (12.41 MiB) |
-| **Fedora / RHEL / openSUSE** | `kayriva-2.0.0~beta.1-1.x86_64.rpm` | RPM package with desktop entry & icon (13.29 MiB) |
-| **Windows (installer)** | `Kayriva-2.0.0-beta.1-x64-Setup.exe` | NSIS Setup installer, EN/TR, shortcuts & uninstaller (16.84 MiB) |
-| **Windows (portable)** | `Kayriva-2.0.0-beta.1-x86_64-portable.exe` | Single-file zero-install executable (52.50 MiB) |
+| **Linux (universal)** | `Kayriva-2.0.0-beta.2-x86_64.AppImage` | Portable Type 2 AppImage (no install) |
+| **Debian / Ubuntu** | `kayriva_2.0.0~beta.2_amd64.deb` | Installer package with desktop entry & icon |
+| **Fedora / RHEL / openSUSE** | `kayriva-2.0.0~beta.2-1.x86_64.rpm` | RPM package with desktop entry & icon |
+| **Windows (installer)** | `Kayriva-2.0.0-beta.2-x64-Setup.exe` | NSIS Setup installer, EN/TR, shortcuts & uninstaller |
+| **Windows (portable)** | `Kayriva-2.0.0-beta.2-x86_64-portable.exe` | Single-file zero-install executable |
 
 Verify downloads with `SHA256SUMS.txt`. Standalone builds embed model, extension, and skill catalogs plus the remote Colab notebook and store user data in `%LOCALAPPDATA%\Kayriva` (Windows) or `$XDG_DATA_HOME/kayriva` (Linux).
 

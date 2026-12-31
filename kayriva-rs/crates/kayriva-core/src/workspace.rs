@@ -247,13 +247,17 @@ pub fn parse_git_numstat(output: &str) -> (Vec<FileDiffStat>, u64, u64) {
 }
 
 pub async fn git_diff_summary(root: &Path) -> Result<DiffSummary, WorkspaceError> {
-    let numstat = Command::new("git")
+    let mut numstat_cmd = Command::new("git");
+    crate::process_util::suppress_console_tokio(&mut numstat_cmd);
+    let numstat = numstat_cmd
         .arg("-C")
         .arg(root)
         .args(["diff", "--numstat"])
         .output()
         .await?;
-    let diff = Command::new("git")
+    let mut diff_cmd = Command::new("git");
+    crate::process_util::suppress_console_tokio(&mut diff_cmd);
+    let diff = diff_cmd
         .arg("-C")
         .arg(root)
         .arg("diff")
@@ -383,7 +387,9 @@ pub fn create_git_worktree(
             "Invalid branch name: {branch}"
         )));
     }
-    let out = std::process::Command::new("git")
+    let mut cmd = std::process::Command::new("git");
+    crate::process_util::suppress_console(&mut cmd);
+    let out = cmd
         .arg("-C")
         .arg(repo_root)
         .args(["worktree", "add", "-b", branch])
@@ -399,7 +405,9 @@ pub fn create_git_worktree(
 
 /// Removes a previously created Git worktree cleanly.
 pub fn remove_git_worktree(repo_root: &Path, target_dir: &Path) -> Result<(), WorkspaceError> {
-    let out = std::process::Command::new("git")
+    let mut cmd = std::process::Command::new("git");
+    crate::process_util::suppress_console(&mut cmd);
+    let out = cmd
         .arg("-C")
         .arg(repo_root)
         .args(["worktree", "remove", "--force"])
@@ -415,7 +423,9 @@ pub fn remove_git_worktree(repo_root: &Path, target_dir: &Path) -> Result<(), Wo
 
 /// Exports uncommitted changes against `HEAD` as a unified Git patch.
 pub fn export_git_patch(repo_root: &Path) -> Result<String, WorkspaceError> {
-    let out = std::process::Command::new("git")
+    let mut cmd = std::process::Command::new("git");
+    crate::process_util::suppress_console(&mut cmd);
+    let out = cmd
         .arg("-C")
         .arg(repo_root)
         .args(["diff", "HEAD"])

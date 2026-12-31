@@ -326,6 +326,54 @@ fn view_basic_tab(app: &KayrivaApp) -> Element<'_, Message> {
                     .into(),
                 ),
                 form_row(
+                    t(&app.settings.language, "Çalışma motoru kurulumu"),
+                    row![
+                        theme::styled_pick_list(
+                            vec!["Vulkan", "CPU", "CUDA"],
+                            Some(match app.engine_install_backend.as_str() {
+                                "cpu" => "CPU",
+                                "cuda" => "CUDA",
+                                _ => "Vulkan",
+                            }),
+                            |s| Message::SetEngineInstallBackend(s.to_ascii_lowercase()),
+                        )
+                        .width(Length::Fixed(104.0)),
+                        button(
+                            text(if app.local_engine_busy {
+                                "…"
+                            } else {
+                                t(&app.settings.language, "İndir")
+                            })
+                            .size(12)
+                            .font(theme::FONT_UI_MEDIUM),
+                        )
+                        .padding([6, 12])
+                        .style(theme::primary_button_style)
+                        .on_press_maybe(if app.local_engine_busy {
+                            None
+                        } else {
+                            Some(Message::InstallLocalEngine)
+                        }),
+                        button(
+                            text(t(&app.settings.language, "Kontrol et"))
+                                .size(12)
+                                .font(theme::FONT_UI_MEDIUM),
+                        )
+                        .padding([6, 10])
+                        .style(theme::secondary_button_style)
+                        .on_press(Message::CheckLocalEngine),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .into(),
+                ),
+                container(
+                    text(&app.local_engine_status)
+                        .size(11.5)
+                        .color(theme::TEXT_MUTED),
+                )
+                .padding([2, 0]),
+                form_row(
                     "Transformers etkin",
                     toggler(app.settings.transformers_enabled)
                         .on_toggle(|_| Message::ToggleTransformersEnabled)
@@ -390,6 +438,30 @@ fn view_basic_tab(app: &KayrivaApp) -> Element<'_, Message> {
                 .on_toggle(Message::ToggleDesktopNotifications)
                 .style(theme::toggler_style)
                 .into(),
+        ),
+        form_row(
+            "SearXNG URL (isteğe bağlı)",
+            text_input("Boş bırakılırsa DuckDuckGo…", &app.settings.searxng_url)
+                .on_input(Message::SetSearxngUrl)
+                .size(12.5)
+                .width(Length::Fixed(230.0))
+                .padding([6, 10])
+                .style(theme::input_style)
+                .into(),
+        ),
+        form_row(
+            "Araştırma sayfa sayısı",
+            row![
+                slider(1.0..=5.0, app.settings.web_research_pages.clamp(1, 5) as f32, |v| {
+                    Message::SetWebResearchPages(v.round() as u32)
+                })
+                .width(Length::Fixed(185.0))
+                .style(theme::slider_style),
+                slider_readout(format!("{}", app.settings.web_research_pages.clamp(1, 5))),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into(),
         ),
         form_row(
             "Çalışma turu sınırı",
@@ -593,6 +665,64 @@ fn view_memory_speed_tab(app: &KayrivaApp) -> Element<'_, Message> {
                 .spacing(2),
             ]
             .spacing(16),
+            rule::horizontal(1),
+            row![
+                row![
+                    text(t(&app.settings.language, "Yerel motor"))
+                        .size(11.5)
+                        .font(theme::FONT_UI_SEMIBOLD)
+                        .color(theme::TEXT_SECONDARY),
+                    button(
+                        text(t(&app.settings.language, "Yükle"))
+                            .size(11.5)
+                            .font(theme::FONT_UI_MEDIUM),
+                    )
+                    .padding([5, 10])
+                    .style(theme::primary_button_style)
+                    .on_press_maybe(if app.local_engine_busy {
+                        None
+                    } else {
+                        Some(Message::LoadLocalModel)
+                    }),
+                    button(
+                        text(t(&app.settings.language, "Boşalt"))
+                            .size(11.5)
+                            .font(theme::FONT_UI_MEDIUM),
+                    )
+                    .padding([5, 10])
+                    .style(theme::danger_button_style)
+                    .on_press(Message::UnloadLocalModel),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+                row![
+                    text(t(&app.settings.language, "Uzak GPU"))
+                        .size(11.5)
+                        .font(theme::FONT_UI_SEMIBOLD)
+                        .color(theme::TEXT_SECONDARY),
+                    button(
+                        text(t(&app.settings.language, "Yükle"))
+                            .size(11.5)
+                            .font(theme::FONT_UI_MEDIUM),
+                    )
+                    .padding([5, 10])
+                    .style(theme::primary_button_style)
+                    .on_press(Message::LoadRemoteModel),
+                    button(
+                        text(t(&app.settings.language, "Boşalt"))
+                            .size(11.5)
+                            .font(theme::FONT_UI_MEDIUM),
+                    )
+                    .padding([5, 10])
+                    .style(theme::danger_button_style)
+                    .on_press(Message::UnloadRemoteModel),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
         ]
         .spacing(10),
     )
@@ -2462,18 +2592,83 @@ fn view_about(app: &KayrivaApp) -> Element<'_, Message> {
                     button(
                         row![
                             svg_icon("refresh", "#0d0f13", 13.0),
-                            text("Güncellemeleri denetle").size(12),
+                            text(if app.update_busy {
+                                "…"
+                            } else {
+                                "Güncellemeleri denetle"
+                            })
+                            .size(12),
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center),
                     )
                     .padding([7, 14])
                     .style(theme::primary_button_style)
-                    .on_press(Message::CheckUpdatesNow),
+                    .on_press_maybe(if app.update_busy {
+                        None
+                    } else {
+                        Some(Message::CheckUpdatesNow)
+                    }),
                     text(&app.update_status).size(12).color(theme::TEXT_MUTED),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),
+                if let Some(rel) = &app.update_available {
+                    container(
+                        column![
+                            row![
+                                text(format!("Yeni sürüm: {}", rel.tag))
+                                    .size(12.5)
+                                    .font(theme::FONT_UI_SEMIBOLD)
+                                    .color(theme::ACCENT),
+                                space::horizontal(),
+                                button(
+                                    text(t(&app.settings.language, "İndir ve doğrula"))
+                                        .size(11.5)
+                                        .font(theme::FONT_UI_MEDIUM),
+                                )
+                                .padding([5, 11])
+                                .style(theme::primary_button_style)
+                                .on_press_maybe(if app.update_busy || rel.asset.is_none() {
+                                    None
+                                } else {
+                                    Some(Message::DownloadUpdateNow)
+                                }),
+                                if app.update_downloaded_path.is_some() {
+                                    Element::from(
+                                        button(
+                                            text(t(&app.settings.language, "Klasörü aç"))
+                                                .size(11.5)
+                                                .font(theme::FONT_UI_MEDIUM),
+                                        )
+                                        .padding([5, 10])
+                                        .style(theme::secondary_button_style)
+                                        .on_press(Message::OpenUpdatesFolder),
+                                    )
+                                } else {
+                                    Element::from(space::horizontal().width(0.0))
+                                },
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                            if !rel.notes_preview.is_empty() {
+                                Element::from(
+                                    text(&rel.notes_preview)
+                                        .size(11.5)
+                                        .color(theme::TEXT_MUTED),
+                                )
+                            } else {
+                                Element::from(space::horizontal().width(0.0))
+                            },
+                        ]
+                        .spacing(8),
+                    )
+                    .padding(12)
+                    .width(Length::Fill)
+                    .style(theme::activity_card_style)
+                } else {
+                    container(space::horizontal().width(0.0)).height(Length::Fixed(0.0))
+                },
             ]
             .spacing(12),
         )

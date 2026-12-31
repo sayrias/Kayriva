@@ -93,6 +93,21 @@ def verified_tool(spec: dict, filename: str) -> Path:
     return dst
 
 
+def resolve_target_dir() -> Path:
+    try:
+        raw = subprocess.check_output(
+            ["cargo", "metadata", "--format-version=1", "--no-deps"],
+            cwd=RS_DIR,
+            text=True,
+        )
+        target_dir = json.loads(raw).get("target_directory")
+        if target_dir:
+            return Path(target_dir)
+    except (subprocess.SubprocessError, OSError, json.JSONDecodeError):
+        pass
+    return RS_DIR / "target"
+
+
 def build_binaries(skip_build: bool) -> tuple[Path, Path, Path, Path]:
     if not skip_build:
         print("[1/6] Building Linux release binaries...")
@@ -118,10 +133,11 @@ def build_binaries(skip_build: bool) -> tuple[Path, Path, Path, Path]:
             check=True,
         )
 
-    linux_desktop = RS_DIR / "target" / "release" / "kayriva-desktop"
-    linux_agent = RS_DIR / "target" / "release" / "kayriva-remote-agent"
-    win_desktop = RS_DIR / "target" / WIN_TARGET / "release" / "kayriva-desktop.exe"
-    win_agent = RS_DIR / "target" / WIN_TARGET / "release" / "kayriva-remote-agent.exe"
+    target_dir = resolve_target_dir()
+    linux_desktop = target_dir / "release" / "kayriva-desktop"
+    linux_agent = target_dir / "release" / "kayriva-remote-agent"
+    win_desktop = target_dir / WIN_TARGET / "release" / "kayriva-desktop.exe"
+    win_agent = target_dir / WIN_TARGET / "release" / "kayriva-remote-agent.exe"
 
     for p in (linux_desktop, linux_agent, win_desktop, win_agent):
         if not p.is_file():

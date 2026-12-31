@@ -46,22 +46,26 @@ const EMBEDDED_COLAB_NOTEBOOK: &str =
 use kayriva_core::{
     auto_section_from_reply, build_checklist_prompt, build_flashcards_prompt,
     build_mindmap_prompt, build_quiz_prompt, builtin_coding_tools_schema,
-    capture_workspace_checkpoint, create_git_worktree, discover_local_mcp_configs,
-    discover_local_skills, edit_text_file, export_chat_html, export_chat_markdown,
+    capture_workspace_checkpoint, check_github_update, create_git_worktree,
+    discover_local_mcp_configs, discover_local_skills, download_parallel,
+    download_verified_update, edit_text_file, export_chat_html, export_chat_markdown,
     export_git_patch, export_srs_to_anki_tsv, export_study_sheet_markdown,
     extract_interactive_widgets, extract_source_text, fetch_official_mcp_registry,
-    filter_notebook_sections, format_unix_utc_iso, git_diff_summary, iso_cutoff_days_ago,
-    load_catalog, load_checkpoints, load_extension_catalog, load_usage_report,
-    load_verified_skill_hashes, parse_colab_snippet, parse_remote_hardware_status,
-    probe_local_hardware, read_system_memory_gb, read_text_file, record_usage_generation,
-    remove_git_worktree, resolve_workspace_path, restore_workspace_checkpoint,
-    run_parallel_subagents, save_checkpoints, send_desktop_notification, stream_chat,
-    workflow_system_instruction, write_text_file, CatalogModel, ChatRecord, ChatRequest,
-    DiffSummary, ExtensionEntry, Flashcard, FlashcardDeck, HardwareProfile, HistoryStore,
+    fetch_page_text, filter_notebook_sections, find_local_engine_binary, format_unix_utc_iso,
+    format_web_context, git_diff_summary, install_local_engine, is_image_path,
+    iso_cutoff_days_ago, load_catalog, load_chat_attachment, load_checkpoints,
+    load_extension_catalog, load_usage_report, load_verified_skill_hashes, parse_colab_snippet,
+    parse_remote_hardware_status, probe_local_hardware, read_system_memory_gb, read_text_file,
+    record_usage_generation, remove_git_worktree, resolve_workspace_path,
+    restore_workspace_checkpoint, run_parallel_subagents, save_checkpoints, search_web_real,
+    send_desktop_notification, start_local_engine, stream_chat, sync_hf_repo_models,
+    workflow_system_instruction, write_text_file, AttachmentKind, CatalogModel, ChatAttachment,
+    ChatRecord, ChatRequest, DiffSummary, DownloadPhase, DownloadProgress, DownloadSpec,
+    ExtensionEntry, Flashcard, FlashcardDeck, HardwareProfile, HistoryStore, LocalEngineHandle,
     NotebookRecord, NotebookSection, ProjectRecord, PromptTemplate, QuizAnalytics,
     RemoteAgentClient, RemoteServerEntry, Settings, SkillEntry, SlashItem, SlashKind,
-    SlashRegistry, SseEvent, SubagentSpec, TaskRegistry, TaskSnapshot, UsageReport,
-    WorkspaceCheckpoint,
+    SlashRegistry, SseEvent, SubagentSpec, TaskRegistry, TaskSnapshot, UpdateCheckOutcome,
+    UpdateReleaseInfo, UsageReport, WorkspaceCheckpoint, DEFAULT_UPDATE_REPO,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -129,6 +133,14 @@ pub struct KayrivaApp {
     pub local_hardware: HardwareProfile,
     pub remote_hardware: Option<HardwareProfile>,
     pub update_status: String,
+    pub update_available: Option<UpdateReleaseInfo>,
+    pub update_busy: bool,
+    pub update_downloaded_path: Option<String>,
+    pub chat_attachments: Vec<ChatAttachment>,
+    pub show_add_attachment: bool,
+    pub attachment_path_draft: String,
+    pub viewer_image_path: Option<String>,
+    pub viewer_image_zoom: f32,
 
     // Settings overlay
     pub settings_open: bool,
@@ -156,6 +168,14 @@ pub struct KayrivaApp {
     pub selected_family_variants: HashMap<String, usize>,
     pub show_add_local_model: bool,
     pub local_model_path_draft: String,
+    pub hf_sync_repo_draft: String,
+
+    // Local llama.cpp engine management
+    pub local_engine_handle: Option<LocalEngineHandle>,
+    pub local_engine_status: String,
+    pub local_engine_busy: bool,
+    pub engine_install_backend: String,
+    pub pending_local_prompt: Option<String>,
 
     // System prompt editor
     pub system_prompt_editor: text_editor::Content,
@@ -274,6 +294,7 @@ impl KayrivaApp {
         app.env_remote_model = std::env::var("KAYRIVA_REMOTE_MODEL").unwrap_or_default();
         app.refresh_workspace_files();
         app.installed_models = scan_local_installed_models(app.repo_root.as_deref());
+        app.refresh_local_engine_status();
         app.extension_catalog = load_extension_catalog_with_fallback(app.repo_root.as_deref());
         app.verified_skill_hashes =
             load_verified_skill_hashes_with_fallback(app.repo_root.as_deref());
@@ -423,6 +444,14 @@ impl KayrivaApp {
             local_hardware: HardwareProfile::default(),
             remote_hardware: None,
             update_status: "Güncel sürüm kontrol edilmedi.".to_string(),
+            update_available: None,
+            update_busy: false,
+            update_downloaded_path: None,
+            chat_attachments: Vec::new(),
+            show_add_attachment: false,
+            attachment_path_draft: String::new(),
+            viewer_image_path: None,
+            viewer_image_zoom: 1.0,
             settings_open: false,
             settings_section: SettingsSection::General,
             general_sub_tab: GeneralSubTab::Basic,
@@ -444,6 +473,12 @@ impl KayrivaApp {
             selected_family_variants: HashMap::new(),
             show_add_local_model: false,
             local_model_path_draft: String::new(),
+            hf_sync_repo_draft: String::new(),
+            local_engine_handle: None,
+            local_engine_status: "Kontrol edilmedi".to_string(),
+            local_engine_busy: false,
+            engine_install_backend: "vulkan".to_string(),
+            pending_local_prompt: None,
             system_prompt_editor,
             extension_catalog: Vec::new(),
             skills_catalog: Vec::new(),
@@ -926,8 +961,50 @@ impl KayrivaApp {
         self.env_remote_key.clone()
     }
 
+    fn refresh_local_engine_status(&mut self) {
+        let data_dir = user_data_dir();
+        if let Some((backend, path)) = find_local_engine_binary(
+            self.repo_root.as_deref(),
+            data_dir.as_deref(),
+            &self.engine_install_backend,
+        ) {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "llama-server".to_string());
+            self.local_engine_status = format!("Hazır · {backend} ({name})");
+        } else {
+            self.local_engine_status = "Kurulu değil".to_string();
+        }
+    }
+
+    fn resolve_local_gguf_path(&self) -> Option<PathBuf> {
+        if !self.settings.model_path.trim().is_empty() {
+            let p = PathBuf::from(self.settings.model_path.trim());
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        if let Some(m) = self
+            .installed_models
+            .iter()
+            .find(|m| !m.is_remote && m.id == self.active_installed_id)
+        {
+            let p = PathBuf::from(&m.path);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        self.installed_models
+            .iter()
+            .find(|m| !m.is_remote && Path::new(&m.path).is_file())
+            .map(|m| PathBuf::from(&m.path))
+    }
+
     fn resolve_chat_endpoint(&self) -> Option<(String, String, String)> {
-        if self.settings.backend == "remote" || (self.settings.remote_enabled && self.env_remote_url.is_empty()) {
+        if self.settings.backend == "remote"
+            || (self.settings.remote_enabled && self.env_remote_url.is_empty())
+        {
             if let Some(srv) = self.active_remote_entry() {
                 if !srv.base_url.trim().is_empty() {
                     let model = if !srv.model.trim().is_empty() {
@@ -946,7 +1023,175 @@ impl KayrivaApp {
                 self.env_remote_model.clone(),
             ));
         }
+        if let Some(handle) = &self.local_engine_handle {
+            if handle.is_alive() {
+                return Some((
+                    handle.base_url.clone(),
+                    handle.api_key.clone(),
+                    handle.model_path.clone(),
+                ));
+            }
+        }
         None
+    }
+
+    fn start_model_turn(
+        &mut self,
+        prompt: String,
+        base_url: String,
+        api_key: String,
+        model: String,
+        web_context: Option<String>,
+    ) -> Task<Message> {
+        let mut sys_parts = vec![
+            "Kullanıcı etkileşimli test, bilgi kartı, çalışma listesi veya kavram haritası isterse uygun JSON kod bloğunu (`kayriva-quiz`, `kayriva-flashcards`, `kayriva-checklist` veya `kayriva-mindmap`) kullanabilirsin. `kayriva-quiz`: {\"title\",\"topic\",\"difficulty\",\"questions\":[{\"question\",\"options\":[...],\"correct_index\":0,\"hint\",\"explanation\"}]}".to_string(),
+        ];
+        if let Some(wctx) = web_context.filter(|s| !s.trim().is_empty()) {
+            sys_parts.push(wctx);
+        }
+        if self.active_notebook_id.is_some() {
+            let nb_sources: Vec<&NotebookSection> =
+                if !self.selected_notebook_sections.is_empty() {
+                    self.notebook_sections
+                        .iter()
+                        .filter(|s| self.selected_notebook_sections.contains(&s.id))
+                        .collect()
+                } else {
+                    self.notebook_sections.iter().collect()
+                };
+            if !nb_sources.is_empty() {
+                let joined: String = nb_sources
+                    .iter()
+                    .map(|s| format!("### {} [{}]\n{}", s.title, s.category, s.content))
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+                    .chars()
+                    .take(4_500)
+                    .collect();
+                sys_parts.push(format!(
+                    "Aktif Not Defteri Kaynakları ve Bölümleri (öncelikle bunlara dayan):\n{joined}"
+                ));
+            }
+            sys_parts.push(
+                "Not Defteri Modu etkin: Önemli araştırma veya kavram bulgularını sağ panelde otomatik bölüm olarak oluşturmak için yanıtın sonunda bir veya daha fazla `kayriva-note-section` JSON bloğu üretebilirsin. Şema: ```kayriva-note-section\n{\"title\":\"...\",\"category\":\"Araştırma\",\"tags\":[\"#etiket\"],\"summary\":\"1-2 cümle özet\",\"content\":\"Detaylı içerik\"}\n```"
+                    .to_string(),
+            );
+        } else if self.notebook_use_as_context && !self.notebook_content.trim().is_empty() {
+            let nb_excerpt: String = self.notebook_content.trim().chars().take(3_000).collect();
+            sys_parts.push(format!(
+                "Referans Çalışma Notları (öncelikle bunlara dayanarak yanıtla):\n{nb_excerpt}"
+            ));
+        }
+        if let Some(mode) = self.active_workflow_mode.as_deref() {
+            if let Some(guide) = workflow_system_instruction(mode) {
+                sys_parts.push(guide.to_string());
+            }
+        }
+        if self.guided_learning && self.active_workflow_mode.as_deref() != Some("learn") {
+            if let Some(guide) = workflow_system_instruction("learn") {
+                sys_parts.push(guide.to_string());
+            }
+        }
+        let mention_ctx = resolve_prompt_mentions(
+            &prompt,
+            &self.active_tool_root(),
+            &self.notebook_content,
+        );
+        if !mention_ctx.is_empty() {
+            sys_parts.push(mention_ctx);
+        }
+        let mut api_messages: Vec<serde_json::Value> = vec![serde_json::json!({
+            "role": "system",
+            "content": sys_parts.join("\n\n")
+        })];
+        let pending_attachments = std::mem::take(&mut self.chat_attachments);
+        let history_end = self.messages.len().saturating_sub(1);
+        for (idx, m) in self.messages.iter().take(history_end).enumerate() {
+            if idx + 1 == history_end && m.role == "user" && !pending_attachments.is_empty() {
+                let mut text_blocks = Vec::new();
+                let mut img_urls = Vec::new();
+                for att in &pending_attachments {
+                    if let Some(txt) = &att.extracted_text {
+                        text_blocks.push(format!("[Ek dosya: {}]\n{}", att.name, txt));
+                    }
+                    if att.kind == AttachmentKind::Image {
+                        if let Some(url) = &att.data_url {
+                            img_urls.push(url.clone());
+                        }
+                    }
+                }
+                let combined_text = if text_blocks.is_empty() {
+                    m.content.clone()
+                } else {
+                    format!("{}\n\n{}", m.content, text_blocks.join("\n\n"))
+                };
+                if img_urls.is_empty() {
+                    api_messages.push(serde_json::json!({"role": "user", "content": combined_text}));
+                } else {
+                    let mut parts = vec![serde_json::json!({"type": "text", "text": combined_text})];
+                    for url in img_urls {
+                        parts.push(serde_json::json!({
+                            "type": "image_url",
+                            "image_url": {"url": url}
+                        }));
+                    }
+                    api_messages.push(serde_json::json!({"role": "user", "content": parts}));
+                }
+            } else {
+                api_messages.push(serde_json::json!({"role": m.role, "content": m.content}));
+            }
+        }
+        self.pending_tool_calls.clear();
+        self.tool_round_count = 0;
+        self.api_history = api_messages.clone();
+        if self.active_workflow_mode.as_deref() == Some("compare") {
+            let specs = self.build_compare_specs(&prompt, &base_url, &api_key, &model);
+            let client = self.http.clone();
+            let reg = self.task_registry.clone();
+            self.status_line = "A/B karşılaştırma çalışıyor (2/2)…".to_string();
+            return Task::perform(
+                async move {
+                    run_parallel_subagents(&client, &base_url, &api_key, &model, specs, Some(&reg))
+                        .await
+                },
+                Message::SwarmRoundCompleted,
+            );
+        }
+        if matches!(
+            self.active_workflow_mode.as_deref(),
+            Some("swarm" | "teamwork")
+        ) {
+            let specs = self.build_swarm_specs(&prompt, &base_url, &api_key, &model);
+            let srv_count = self.resolve_all_remote_endpoints().len();
+            let client = self.http.clone();
+            let reg = self.task_registry.clone();
+            self.status_line = if srv_count >= 2 {
+                format!("Paralel alt ajanlar {srv_count} uzak sunucuya dağıtıldı (3/3)…")
+            } else {
+                "Paralel alt ajanlar çalışıyor (3/3)…".to_string()
+            };
+            return Task::perform(
+                async move {
+                    run_parallel_subagents(&client, &base_url, &api_key, &model, specs, Some(&reg))
+                        .await
+                },
+                Message::SwarmRoundCompleted,
+            );
+        }
+        let tools = if self.settings.tools_enabled {
+            Some(builtin_coding_tools_schema())
+        } else {
+            None
+        };
+        let req = ChatRequest {
+            model,
+            messages: api_messages,
+            temperature: self.settings.temperature,
+            max_tokens: Some(self.settings.max_tokens),
+            deep_thinking: self.settings.deep_thinking,
+            tools,
+        };
+        self.spawn_chat_stream(base_url, api_key, req)
     }
 
     pub fn active_project_path(&self) -> Option<PathBuf> {
@@ -1463,6 +1708,14 @@ impl KayrivaApp {
 
             // Topbar overlays
             Message::DismissPopovers => {
+                if self.viewer_image_path.is_some() {
+                    self.viewer_image_path = None;
+                    return Task::none();
+                }
+                if self.show_add_attachment {
+                    self.show_add_attachment = false;
+                    return Task::none();
+                }
                 if self.command_palette_open {
                     self.command_palette_open = false;
                     return Task::none();
@@ -1791,6 +2044,159 @@ impl KayrivaApp {
                 self.settings.tools_enabled = !self.settings.tools_enabled;
                 Task::none()
             }
+            Message::ToggleWebSearch => {
+                self.settings.web_search_enabled = !self.settings.web_search_enabled;
+                if let Some(p) = &self.settings_path {
+                    let _ = self.settings.save_to_file(p);
+                }
+                Task::none()
+            }
+            Message::SetSearxngUrl(val) => {
+                self.settings.searxng_url = val;
+                if let Some(p) = &self.settings_path {
+                    let _ = self.settings.save_to_file(p);
+                }
+                Task::none()
+            }
+            Message::SetWebResearchPages(n) => {
+                self.settings.web_research_pages = n.clamp(1, 5);
+                if let Some(p) = &self.settings_path {
+                    let _ = self.settings.save_to_file(p);
+                }
+                Task::none()
+            }
+            Message::ToggleAddAttachment => {
+                self.show_add_attachment = !self.show_add_attachment;
+                self.composer_menu_open = false;
+                Task::none()
+            }
+            Message::AttachmentPathDraftChanged(val) => {
+                self.attachment_path_draft = val;
+                Task::none()
+            }
+            Message::AttachFileConfirm => {
+                let raw = self.attachment_path_draft.trim().trim_matches('"').to_string();
+                if raw.is_empty() {
+                    return Task::none();
+                }
+                let p = PathBuf::from(&raw);
+                match load_chat_attachment(&p) {
+                    Ok(att) => {
+                        let name = att.name.clone();
+                        self.chat_attachments.push(att);
+                        self.attachment_path_draft.clear();
+                        self.show_add_attachment = false;
+                        self.status_line = format!("Ek dosya eklendi: {name}");
+                    }
+                    Err(err) => {
+                        self.status_line = format!("Ek dosya hatası: {err}");
+                    }
+                }
+                Task::none()
+            }
+            Message::RemoveAttachment(id) => {
+                self.chat_attachments.retain(|a| a.id != id);
+                Task::none()
+            }
+            Message::OpenImageViewer(path) => {
+                self.viewer_image_path = Some(path);
+                self.viewer_image_zoom = 1.0;
+                Task::none()
+            }
+            Message::CloseImageViewer => {
+                self.viewer_image_path = None;
+                Task::none()
+            }
+            Message::ImageViewerZoom(delta) => {
+                self.viewer_image_zoom = (self.viewer_image_zoom + delta).clamp(0.25, 3.0);
+                Task::none()
+            }
+            Message::WebSearchCompleted {
+                prompt,
+                result,
+                pages,
+            } => {
+                let web_ctx = match result {
+                    Ok(results) => {
+                        let mut ctx = format_web_context(&prompt, &results);
+                        if let Some(last) = self.messages.last_mut().filter(|m| m.role == "assistant") {
+                            if let Some(group) = last.activity_groups.first_mut() {
+                                group.title = format!("Web araması ({} kaynak)", results.len());
+                                group.items.clear();
+                                for r in &results {
+                                    group.items.push(ActivityEntry {
+                                        kind: ActivityKind::Web,
+                                        label: r.title.clone(),
+                                        target: r.url.clone(),
+                                        line_range: None,
+                                        added: None,
+                                        removed: None,
+                                        detail: r.snippet.clone(),
+                                        expanded: false,
+                                        done: true,
+                                    });
+                                }
+                                for (purl, pres) in &pages {
+                                    match pres {
+                                        Ok(excerpt) => {
+                                            ctx.push_str(&format!(
+                                                "\n--- Sayfa içeriği ({purl}) ---\n{excerpt}\n"
+                                            ));
+                                            group.items.push(ActivityEntry {
+                                                kind: ActivityKind::Web,
+                                                label: format!("Sayfa okundu ({} kar.)", excerpt.chars().count()),
+                                                target: purl.clone(),
+                                                line_range: None,
+                                                added: None,
+                                                removed: None,
+                                                detail: excerpt.chars().take(240).collect(),
+                                                expanded: false,
+                                                done: true,
+                                            });
+                                        }
+                                        Err(e) => {
+                                            group.items.push(ActivityEntry {
+                                                kind: ActivityKind::Web,
+                                                label: "Sayfa okunamadı".to_string(),
+                                                target: purl.clone(),
+                                                line_range: None,
+                                                added: None,
+                                                removed: None,
+                                                detail: e.clone(),
+                                                expanded: false,
+                                                done: true,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        self.status_line = format!("{} web kaynağı bulundu, yanıt akıyor…", results.len());
+                        Some(ctx)
+                    }
+                    Err(err) => {
+                        if let Some(last) = self.messages.last_mut().filter(|m| m.role == "assistant") {
+                            if let Some(group) = last.activity_groups.first_mut() {
+                                group.title = "Web araması başarısız".to_string();
+                                if let Some(entry) = group.items.first_mut() {
+                                    entry.label = "Arama yapılamadı".to_string();
+                                    entry.detail = err.clone();
+                                    entry.done = true;
+                                }
+                            }
+                        }
+                        self.status_line = format!("Web araması başarısız: {err}");
+                        Some(format!(
+                            "Web araması başarısız oldu ({err}). Kullanıcıya gerçek web araması yapılamadığını açıkça söyle ve uydurma bağlantı/kaynak verme."
+                        ))
+                    }
+                };
+                if let Some((base_url, api_key, model)) = self.resolve_chat_endpoint() {
+                    return self.start_model_turn(prompt, base_url, api_key, model, web_ctx);
+                }
+                self.streaming = false;
+                Task::none()
+            }
             Message::ToggleReasoning(idx) => {
                 if let Some(msg) = self.messages.get_mut(idx) {
                     msg.reasoning_expanded = !msg.reasoning_expanded;
@@ -1862,18 +2268,103 @@ impl KayrivaApp {
                 );
 
                 let Some((base_url, api_key, model)) = self.resolve_chat_endpoint() else {
-                    let reply = "Aktif bir Uzak GPU veya ortam değişkeni uç noktası yapılandırılmamış.\n\n**Ayarlar → Genel → Uzak GPU** sekmesinden Colab JSON bağlantısını ekleyip etkinleştirin.";
-                    self.messages.push(UiMessage::assistant(reply, ""));
-                    let _ = self.store.append_message(
-                        &chat_id,
-                        &serde_json::json!({"role": "assistant", "content": reply}),
+                    if self.settings.backend == "remote" {
+                        let reply = "Aktif bir Uzak GPU veya ortam değişkeni uç noktası yapılandırılmamış.\n\n**Ayarlar → Genel → Uzak GPU** sekmesinden Colab JSON bağlantısını ekleyip etkinleştirin.";
+                        self.messages.push(UiMessage::assistant(reply, ""));
+                        let _ = self.store.append_message(
+                            &chat_id,
+                            &serde_json::json!({"role": "assistant", "content": reply}),
+                        );
+                        self.status_line = "Uzak uç nokta yapılandırılmadı".to_string();
+                        return Task::none();
+                    }
+                    // Local GGUF mode: try auto-starting llama-server if binary & model exist.
+                    let data_dir = user_data_dir();
+                    let found_bin = find_local_engine_binary(
+                        self.repo_root.as_deref(),
+                        data_dir.as_deref(),
+                        &self.engine_install_backend,
                     );
-                    self.status_line = "Uç nokta yapılandırılmadı".to_string();
-                    return Task::none();
+                    let found_model = self.resolve_local_gguf_path();
+                    match (found_bin, found_model) {
+                        (Some((backend, bin)), Some(model_path)) => {
+                            let mut starting_msg = UiMessage::assistant("", "");
+                            starting_msg.activity_root_expanded = true;
+                            starting_msg.activity_groups.push(ActivityGroup {
+                                title: format!("Yerel motor başlatılıyor · {backend}"),
+                                expanded: true,
+                                items: vec![ActivityEntry {
+                                    kind: ActivityKind::Info,
+                                    label: "llama-server yükleniyor".to_string(),
+                                    target: model_path
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().to_string())
+                                        .unwrap_or_default(),
+                                    line_range: None,
+                                    added: None,
+                                    removed: None,
+                                    detail: String::new(),
+                                    expanded: false,
+                                    done: false,
+                                }],
+                            });
+                            self.messages.push(starting_msg);
+                            self.streaming = true;
+                            self.local_engine_busy = true;
+                            self.pending_local_prompt = Some(prompt);
+                            self.status_line = "Yerel llama.cpp motoru yükleniyor…".to_string();
+                            let client = self.http.clone();
+                            let settings = self.settings.clone();
+                            return Task::perform(
+                                start_local_engine(client, bin, backend, model_path, settings),
+                                Message::LocalEngineStarted,
+                            );
+                        }
+                        (None, _) => {
+                            let reply = "Yerel `llama.cpp` motoru (`llama-server`) henüz kurulu değil.\n\n**Ayarlar → Genel → Temel → Çalışma motoru kurulumu** altından **İndir** düğmesine tıklayıp motoru kurun (CPU / Vulkan / CUDA), ardından tekrar deneyin.";
+                            self.messages.push(UiMessage::assistant(reply, ""));
+                            let _ = self.store.append_message(
+                                &chat_id,
+                                &serde_json::json!({"role": "assistant", "content": reply}),
+                            );
+                            self.status_line = "Yerel motor kurulu değil".to_string();
+                            return Task::none();
+                        }
+                        (Some(_), None) => {
+                            let reply = "Yerel `llama.cpp` motoru hazır, ancak yüklü bir `.gguf` model seçili değil.\n\n**Ayarlar → Modeller** sayfasından bir model indirin veya **+ Yerel model ekle** ile mevcut `.gguf` dosyanızı seçin.";
+                            self.messages.push(UiMessage::assistant(reply, ""));
+                            let _ = self.store.append_message(
+                                &chat_id,
+                                &serde_json::json!({"role": "assistant", "content": reply}),
+                            );
+                            self.status_line = "Yerel GGUF model bulunamadı".to_string();
+                            return Task::none();
+                        }
+                    }
                 };
+
+                let do_web_search = self.settings.web_search_enabled
+                    || self.active_workflow_mode.as_deref() == Some("browser");
 
                 let mut initial_msg = UiMessage::assistant("", "");
                 initial_msg.activity_root_expanded = true;
+                if do_web_search {
+                    initial_msg.activity_groups.push(ActivityGroup {
+                        title: "Web aranıyor…".to_string(),
+                        expanded: true,
+                        items: vec![ActivityEntry {
+                            kind: ActivityKind::Web,
+                            label: "Sorgu gönderiliyor".to_string(),
+                            target: prompt.clone(),
+                            line_range: None,
+                            added: None,
+                            removed: None,
+                            detail: String::new(),
+                            expanded: false,
+                            done: false,
+                        }],
+                    });
+                }
                 initial_msg.activity_groups.push(ActivityGroup {
                     title: format!("Model hazırlanıyor · {}", short_model_basename(&model)),
                     expanded: true,
@@ -1893,138 +2384,40 @@ impl KayrivaApp {
                 self.streaming = true;
                 self.stream_started_at = Some(Instant::now());
                 self.last_stream_model = model.clone();
-                self.status_line = "Yanıt akışı sürüyor…".to_string();
 
-                let mut sys_parts = vec![
-                    "Kullanıcı etkileşimli test, bilgi kartı, çalışma listesi veya kavram haritası isterse uygun JSON kod bloğunu (`kayriva-quiz`, `kayriva-flashcards`, `kayriva-checklist` veya `kayriva-mindmap`) kullanabilirsin. `kayriva-quiz`: {\"title\",\"topic\",\"difficulty\",\"questions\":[{\"question\",\"options\":[...],\"correct_index\":0,\"hint\",\"explanation\"}]}".to_string(),
-                ];
-                if self.active_notebook_id.is_some() {
-                    let nb_sources: Vec<&NotebookSection> =
-                        if !self.selected_notebook_sections.is_empty() {
-                            self.notebook_sections
-                                .iter()
-                                .filter(|s| self.selected_notebook_sections.contains(&s.id))
-                                .collect()
-                        } else {
-                            self.notebook_sections.iter().collect()
-                        };
-                    if !nb_sources.is_empty() {
-                        let joined: String = nb_sources
-                            .iter()
-                            .map(|s| format!("### {} [{}]\n{}", s.title, s.category, s.content))
-                            .collect::<Vec<_>>()
-                            .join("\n\n")
-                            .chars()
-                            .take(4_500)
-                            .collect();
-                        sys_parts.push(format!(
-                            "Aktif Not Defteri Kaynakları ve Bölümleri (öncelikle bunlara dayan):\n{joined}"
-                        ));
-                    }
-                    sys_parts.push(
-                        "Not Defteri Modu etkin: Önemli araştırma veya kavram bulgularını sağ panelde otomatik bölüm olarak oluşturmak için yanıtın sonunda bir veya daha fazla `kayriva-note-section` JSON bloğu üretebilirsin. Şema: ```kayriva-note-section\n{\"title\":\"...\",\"category\":\"Araştırma\",\"tags\":[\"#etiket\"],\"summary\":\"1-2 cümle özet\",\"content\":\"Detaylı içerik\"}\n```"
-                            .to_string(),
-                    );
-                } else if self.notebook_use_as_context && !self.notebook_content.trim().is_empty() {
-                    let nb_excerpt: String =
-                        self.notebook_content.trim().chars().take(3_000).collect();
-                    sys_parts.push(format!(
-                        "Referans Çalışma Notları (öncelikle bunlara dayanarak yanıtla):\n{nb_excerpt}"
-                    ));
-                }
-                if let Some(mode) = self.active_workflow_mode.as_deref() {
-                    if let Some(guide) = workflow_system_instruction(mode) {
-                        sys_parts.push(guide.to_string());
-                    }
-                }
-                if self.guided_learning && self.active_workflow_mode.as_deref() != Some("learn") {
-                    if let Some(guide) = workflow_system_instruction("learn") {
-                        sys_parts.push(guide.to_string());
-                    }
-                }
-                let mention_ctx = resolve_prompt_mentions(
-                    &prompt,
-                    &self.active_tool_root(),
-                    &self.notebook_content,
-                );
-                if !mention_ctx.is_empty() {
-                    sys_parts.push(mention_ctx);
-                }
-                let mut api_messages: Vec<serde_json::Value> = vec![serde_json::json!({
-                    "role": "system",
-                    "content": sys_parts.join("\n\n")
-                })];
-                api_messages.extend(
-                    self.messages
-                        .iter()
-                        .take(self.messages.len().saturating_sub(1))
-                        .map(|m| serde_json::json!({"role": m.role, "content": m.content})),
-                );
-                self.pending_tool_calls.clear();
-                self.tool_round_count = 0;
-                self.api_history = api_messages.clone();
-                if self.active_workflow_mode.as_deref() == Some("compare") {
-                    let specs = self.build_compare_specs(&prompt, &base_url, &api_key, &model);
+                if do_web_search {
+                    self.status_line = "Web araması yapılıyor…".to_string();
                     let client = self.http.clone();
-                    let reg = self.task_registry.clone();
-                    self.status_line = "A/B karşılaştırma çalışıyor (2/2)…".to_string();
-                    return Task::perform(
-                        async move {
-                            run_parallel_subagents(
-                                &client,
-                                &base_url,
-                                &api_key,
-                                &model,
-                                specs,
-                                Some(&reg),
-                            )
-                            .await
-                        },
-                        Message::SwarmRoundCompleted,
-                    );
-                }
-                if matches!(
-                    self.active_workflow_mode.as_deref(),
-                    Some("swarm" | "teamwork")
-                ) {
-                    let specs = self.build_swarm_specs(&prompt, &base_url, &api_key, &model);
-                    let srv_count = self.resolve_all_remote_endpoints().len();
-                    let client = self.http.clone();
-                    let reg = self.task_registry.clone();
-                    self.status_line = if srv_count >= 2 {
-                        format!("Paralel alt ajanlar {srv_count} uzak sunucuya dağıtıldı (3/3)…")
+                    let offline = self.settings.offline;
+                    let searx = if self.settings.searxng_url.trim().is_empty() {
+                        None
                     } else {
-                        "Paralel alt ajanlar çalışıyor (3/3)…".to_string()
+                        Some(self.settings.searxng_url.clone())
                     };
+                    let q = prompt.clone();
+                    let page_limit = self.settings.web_research_pages.clamp(1, 5) as usize;
                     return Task::perform(
                         async move {
-                            run_parallel_subagents(
-                                &client,
-                                &base_url,
-                                &api_key,
-                                &model,
-                                specs,
-                                Some(&reg),
-                            )
-                            .await
+                            let res = search_web_real(&client, &q, 6, offline, searx.as_deref()).await;
+                            let mut pages = Vec::new();
+                            if let Ok(ref hits) = res {
+                                for h in hits.iter().take(page_limit) {
+                                    let excerpt = fetch_page_text(&client, &h.url, 2_500).await;
+                                    pages.push((h.url.clone(), excerpt));
+                                }
+                            }
+                            (q, res, pages)
                         },
-                        Message::SwarmRoundCompleted,
+                        |(prompt, result, pages)| Message::WebSearchCompleted {
+                            prompt,
+                            result,
+                            pages,
+                        },
                     );
                 }
-                let tools = if self.settings.tools_enabled {
-                    Some(builtin_coding_tools_schema())
-                } else {
-                    None
-                };
-                let req = ChatRequest {
-                    model,
-                    messages: api_messages,
-                    temperature: self.settings.temperature,
-                    max_tokens: Some(self.settings.max_tokens),
-                    deep_thinking: self.settings.deep_thinking,
-                    tools,
-                };
-                self.spawn_chat_stream(base_url, api_key, req)
+
+                self.status_line = "Yanıt akışı sürüyor…".to_string();
+                self.start_model_turn(prompt, base_url, api_key, model, None)
             }
             Message::StreamChunk(result) => {
                 match result {
@@ -2260,6 +2653,12 @@ impl KayrivaApp {
             }
             Message::OpenWorkspaceFile(rel) => {
                 let root = self.active_tool_root();
+                let abs = root.join(&rel);
+                if is_image_path(&abs) && abs.is_file() {
+                    self.viewer_image_path = Some(abs.to_string_lossy().to_string());
+                    self.viewer_image_zoom = 1.0;
+                    return Task::none();
+                }
                 let rel_clone = rel.clone();
                 Task::perform(
                     async move {
@@ -2628,7 +3027,92 @@ impl KayrivaApp {
                 Task::none()
             }
             Message::CheckUpdatesNow => {
-                self.update_status = "Kaynak koddan çalışırken otomatik güncelleme kapalı.".to_string();
+                if self.settings.offline {
+                    self.update_status = "Çevrimdışı modda güncelleme denetlenemez.".to_string();
+                    return Task::none();
+                }
+                let repo = if self.settings.update_repository.trim().is_empty() {
+                    DEFAULT_UPDATE_REPO.to_string()
+                } else {
+                    self.settings.update_repository.clone()
+                };
+                let client = self.http.clone();
+                let cur = env!("CARGO_PKG_VERSION").to_string();
+                self.update_busy = true;
+                self.update_status = "GitHub sürümleri kontrol ediliyor…".to_string();
+                Task::perform(
+                    async move { check_github_update(&client, &repo, &cur, false).await },
+                    Message::UpdateCheckCompleted,
+                )
+            }
+            Message::UpdateCheckCompleted(res) => {
+                self.update_busy = false;
+                match res {
+                    Ok(UpdateCheckOutcome::UpToDate { current, latest }) => {
+                        self.update_available = None;
+                        self.update_status = format!("Güncelsiniz (mevcut: v{current}, en yeni: v{latest}).");
+                    }
+                    Ok(UpdateCheckOutcome::Available(info)) => {
+                        self.update_status = format!("Yeni sürüm mevcut: {}", info.tag);
+                        self.update_available = Some(info);
+                    }
+                    Err(err) => {
+                        self.update_status = format!("Hata: {err}");
+                    }
+                }
+                Task::none()
+            }
+            Message::DownloadUpdateNow => {
+                let Some(rel) = self.update_available.clone() else {
+                    return Task::none();
+                };
+                let Some(dest_dir) = user_data_dir()
+                    .or_else(|| self.repo_root.clone())
+                    .map(|d| d.join("updates"))
+                else {
+                    self.update_status = "İndirme klasörü bulunamadı.".to_string();
+                    return Task::none();
+                };
+                let client = self.http.clone();
+                self.update_busy = true;
+                self.update_status = "Paket indiriliyor ve SHA-256 doğrulanıyor…".to_string();
+                Task::perform(
+                    async move {
+                        let (path, verified) = download_verified_update(&client, &rel, &dest_dir).await?;
+                        Ok((path.to_string_lossy().to_string(), verified))
+                    },
+                    Message::UpdateDownloadCompleted,
+                )
+            }
+            Message::UpdateDownloadCompleted(res) => {
+                self.update_busy = false;
+                match res {
+                    Ok((path, verified)) => {
+                        let tag = if verified {
+                            "SHA-256 doğrulandı"
+                        } else {
+                            "SHA256SUMS bulunamadı"
+                        };
+                        self.update_status = format!("İndirildi ({tag}).");
+                        self.update_downloaded_path = Some(path);
+                    }
+                    Err(err) => {
+                        self.update_status = format!("İndirme hatası: {err}");
+                    }
+                }
+                Task::none()
+            }
+            Message::OpenUpdatesFolder => {
+                if let Some(p) = &self.update_downloaded_path {
+                    if let Some(dir) = Path::new(p).parent() {
+                        #[cfg(target_os = "windows")]
+                        let _ = std::process::Command::new("explorer").arg(dir).spawn();
+                        #[cfg(target_os = "macos")]
+                        let _ = std::process::Command::new("open").arg(dir).spawn();
+                        #[cfg(all(unix, not(target_os = "macos")))]
+                        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+                    }
+                }
                 Task::none()
             }
             Message::SetContext(c) => {
@@ -4431,6 +4915,171 @@ impl KayrivaApp {
                     Message::RemoteActionResult,
                 )
             }
+            Message::SetEngineInstallBackend(b) => {
+                self.engine_install_backend = b;
+                self.refresh_local_engine_status();
+                Task::none()
+            }
+            Message::CheckLocalEngine => {
+                self.refresh_local_engine_status();
+                self.status_line = format!("Yerel motor: {}", self.local_engine_status);
+                Task::none()
+            }
+            Message::InstallLocalEngine => {
+                let Some(data_dir) = user_data_dir().or_else(|| self.repo_root.clone()) else {
+                    self.local_engine_status = "Yazılabilir dizin bulunamadı".to_string();
+                    return Task::none();
+                };
+                let backend = self.engine_install_backend.clone();
+                let client = self.http.clone();
+                self.local_engine_busy = true;
+                self.local_engine_status = format!("İndiriliyor ({backend})…");
+                self.status_line = format!("llama.cpp ({backend}) indiriliyor ve SHA-256 doğrulanıyor…");
+                Task::perform(
+                    async move {
+                        let path = install_local_engine(&client, &data_dir, &backend).await?;
+                        Ok(format!("Kuruldu · {backend} ({})", path.display()))
+                    },
+                    Message::LocalEngineInstallResult,
+                )
+            }
+            Message::LocalEngineInstallResult(res) => {
+                self.local_engine_busy = false;
+                match res {
+                    Ok(msg) => {
+                        self.refresh_local_engine_status();
+                        self.status_line = msg.clone();
+                        if self.settings.desktop_notifications {
+                            send_desktop_notification("Kayriva", msg);
+                        }
+                    }
+                    Err(err) => {
+                        self.local_engine_status = format!("Hata: {err}");
+                        self.status_line = format!("Motor indirme hatası: {err}");
+                    }
+                }
+                Task::none()
+            }
+            Message::LoadLocalModel => {
+                let data_dir = user_data_dir();
+                let Some((backend, bin)) = find_local_engine_binary(
+                    self.repo_root.as_deref(),
+                    data_dir.as_deref(),
+                    &self.engine_install_backend,
+                ) else {
+                    self.local_engine_status = "Kurulu değil — Temel sekmesinden indirin".to_string();
+                    self.status_line = self.local_engine_status.clone();
+                    return Task::none();
+                };
+                let Some(model_path) = self.resolve_local_gguf_path() else {
+                    self.status_line = "Yüklü yerel GGUF model bulunamadı.".to_string();
+                    return Task::none();
+                };
+                if let Some(old) = self.local_engine_handle.take() {
+                    old.stop();
+                }
+                self.local_engine_busy = true;
+                self.local_engine_status = format!("Yükleniyor ({backend})…");
+                self.status_line = "Yerel model belleğe yükleniyor…".to_string();
+                let client = self.http.clone();
+                let settings = self.settings.clone();
+                Task::perform(
+                    start_local_engine(client, bin, backend, model_path, settings),
+                    Message::LocalEngineStarted,
+                )
+            }
+            Message::UnloadLocalModel => {
+                if let Some(handle) = self.local_engine_handle.take() {
+                    handle.stop();
+                    self.refresh_local_engine_status();
+                    self.status_line = "Yerel model bellekten boşaltıldı.".to_string();
+                } else {
+                    self.status_line = "Çalışan yerel model yok.".to_string();
+                }
+                Task::none()
+            }
+            Message::LocalEngineStarted(res) => {
+                self.local_engine_busy = false;
+                let pending = self.pending_local_prompt.take();
+                match res {
+                    Ok(handle) => {
+                        let base = handle.base_url.clone();
+                        let key = handle.api_key.clone();
+                        let model = handle.model_path.clone();
+                        let backend = handle.backend.clone();
+                        self.local_engine_handle = Some(handle);
+                        self.local_engine_status = format!(
+                            "Çalışıyor · {backend} ({})",
+                            short_model_basename(&model)
+                        );
+                        self.status_line = format!("Yerel motor hazır: {}", short_model_basename(&model));
+                        if let Some(prompt) = pending {
+                            let do_web = self.settings.web_search_enabled
+                                || self.active_workflow_mode.as_deref() == Some("browser");
+                            if do_web {
+                                if let Some(last) = self.messages.last_mut().filter(|m| m.role == "assistant") {
+                                    last.activity_groups.insert(
+                                        0,
+                                        ActivityGroup {
+                                            title: "Web aranıyor…".to_string(),
+                                            expanded: true,
+                                            items: vec![ActivityEntry {
+                                                kind: ActivityKind::Web,
+                                                label: "Sorgu gönderiliyor".to_string(),
+                                                target: prompt.clone(),
+                                                line_range: None,
+                                                added: None,
+                                                removed: None,
+                                                detail: String::new(),
+                                                expanded: false,
+                                                done: false,
+                                            }],
+                                        },
+                                    );
+                                }
+                                let client = self.http.clone();
+                                let offline = self.settings.offline;
+                                let searx = if self.settings.searxng_url.trim().is_empty() {
+                                    None
+                                } else {
+                                    Some(self.settings.searxng_url.clone())
+                                };
+                                return Task::perform(
+                                    async move {
+                                        let r = search_web_real(&client, &prompt, 6, offline, searx.as_deref()).await;
+                                        let mut pages = Vec::new();
+                                        if let Ok(ref hits) = r {
+                                            for h in hits.iter().take(2) {
+                                                let excerpt = fetch_page_text(&client, &h.url, 2_500).await;
+                                                pages.push((h.url.clone(), excerpt));
+                                            }
+                                        }
+                                        (prompt, r, pages)
+                                    },
+                                    |(prompt, result, pages)| Message::WebSearchCompleted {
+                                        prompt,
+                                        result,
+                                        pages,
+                                    },
+                                );
+                            }
+                            return self.start_model_turn(prompt, base, key, model, None);
+                        }
+                    }
+                    Err(err) => {
+                        self.refresh_local_engine_status();
+                        self.status_line = format!("Yerel motor hatası: {err}");
+                        if pending.is_some() {
+                            self.streaming = false;
+                            if let Some(last) = self.messages.last_mut().filter(|m| m.role == "assistant") {
+                                last.content = format!("Yerel `llama-server` başlatılamadı:\n\n{err}");
+                                last.reparse();
+                            }
+                        }
+                    }
+                }
+                Task::none()
+            }
             Message::RemoteActionResult(res) => {
                 match res {
                     Ok(msg) => {
@@ -4623,6 +5272,63 @@ impl KayrivaApp {
                 let Some(model) = self.catalog.iter().find(|m| m.id == model_id).cloned() else {
                     return Task::none();
                 };
+                let rev = if model.revision.is_empty() {
+                    "main".to_string()
+                } else {
+                    model.revision.clone()
+                };
+                let file = if !model.remote_filename.is_empty() {
+                    model.remote_filename.clone()
+                } else {
+                    model.filename.clone()
+                };
+                let url = format!("https://huggingface.co/{}/resolve/{rev}/{file}", model.repo);
+
+                if self.download_target == "local" || self.settings.remote_servers.is_empty() {
+                    let data_dir = user_data_dir();
+                    let Some(models_dir) = resolve_writable_models_dir(
+                        self.repo_root.as_deref(),
+                        data_dir.as_deref(),
+                    ) else {
+                        self.remote_status_note = "Yazılabilir model klasörü bulunamadı.".to_string();
+                        return Task::none();
+                    };
+                    let dest = models_dir.join(&model.filename);
+                    let client = self.http.clone();
+                    let name = model.name.clone();
+                    let expected_size = model.size_bytes;
+                    let expected_sha = if model.sha256.is_empty() {
+                        None
+                    } else {
+                        Some(model.sha256.clone())
+                    };
+                    self.remote_status_note = format!("{name} → Bu bilgisayar indiriliyor…");
+                    self.status_line = self.remote_status_note.clone();
+                    return Task::perform(
+                        async move {
+                            let (tx, _rx) = tokio::sync::watch::channel(DownloadProgress {
+                                phase: DownloadPhase::Downloading,
+                                done_bytes: 0,
+                                verify_bytes: 0,
+                                total_bytes: expected_size,
+                            });
+                            let spec = DownloadSpec {
+                                url,
+                                dest: dest.clone(),
+                                expected_size,
+                                expected_sha256: expected_sha,
+                                streams: 4,
+                                bearer_token: None,
+                            };
+                            download_parallel(client, spec, tx)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            Ok(format!("İndirildi: {name}"))
+                        },
+                        Message::LocalModelDownloadCompleted,
+                    );
+                }
+
                 let Some(srv) = self
                     .settings
                     .remote_servers
@@ -4647,17 +5353,6 @@ impl KayrivaApp {
                 self.remote_status_note = format!("{} → {label} indiriliyor…", model.name);
                 Task::perform(
                     async move {
-                        let rev = if model.revision.is_empty() {
-                            "main"
-                        } else {
-                            &model.revision
-                        };
-                        let file = if !model.remote_filename.is_empty() {
-                            &model.remote_filename
-                        } else {
-                            &model.filename
-                        };
-                        let url = format!("https://huggingface.co/{}/resolve/{rev}/{file}", model.repo);
                         client
                             .start_download(serde_json::json!({
                                 "repo": model.repo,
@@ -4673,6 +5368,60 @@ impl KayrivaApp {
                     },
                     Message::RemoteActionResult,
                 )
+            }
+            Message::LocalModelDownloadCompleted(res) => {
+                match res {
+                    Ok(msg) => {
+                        self.installed_models = scan_local_installed_models(self.repo_root.as_deref());
+                        self.remote_status_note = msg.clone();
+                        self.status_line = msg.clone();
+                        if self.settings.desktop_notifications {
+                            send_desktop_notification("Kayriva", msg);
+                        }
+                    }
+                    Err(err) => {
+                        let m = format!("Yerel indirme hatası: {err}");
+                        self.remote_status_note = m.clone();
+                        self.status_line = m;
+                    }
+                }
+                Task::none()
+            }
+            Message::HfSyncRepoChanged(val) => {
+                self.hf_sync_repo_draft = val;
+                Task::none()
+            }
+            Message::SyncHfCatalog => {
+                let repo = self.hf_sync_repo_draft.trim().to_string();
+                if repo.is_empty() {
+                    return Task::none();
+                }
+                let client = self.http.clone();
+                self.remote_status_note = format!("Hugging Face taranıyor: {repo}…");
+                Task::perform(
+                    async move { sync_hf_repo_models(&client, &repo).await },
+                    Message::HfCatalogSynced,
+                )
+            }
+            Message::HfCatalogSynced(res) => {
+                match res {
+                    Ok(models) => {
+                        let mut added = 0usize;
+                        for m in models {
+                            if !self.catalog.iter().any(|existing| existing.id == m.id) {
+                                self.catalog.push(m);
+                                added += 1;
+                            }
+                        }
+                        self.hf_sync_repo_draft.clear();
+                        self.remote_status_note = format!("{added} yeni GGUF varyantı kataloğa eklendi.");
+                        self.status_line = self.remote_status_note.clone();
+                    }
+                    Err(err) => {
+                        self.remote_status_note = format!("Katalog senkron hatası: {err}");
+                    }
+                }
+                Task::none()
             }
         }
     }
@@ -4748,7 +5497,92 @@ impl KayrivaApp {
         if self.command_palette_open {
             root_stack = root_stack.push(self.view_command_palette());
         }
+        if let Some(img_path) = &self.viewer_image_path {
+            root_stack = root_stack.push(self.view_image_viewer_modal(img_path));
+        }
         root_stack.into()
+    }
+
+    fn view_image_viewer_modal<'a>(&'a self, img_path: &'a str) -> Element<'a, Message> {
+        let lang = &self.settings.language;
+        let name = Path::new(img_path)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| img_path.to_string());
+        let zoom_pct = (self.viewer_image_zoom * 100.0).round() as i32;
+        let img_w = (760.0 * self.viewer_image_zoom).clamp(240.0, 1800.0);
+        let handle = iced::widget::image::Handle::from_path(img_path);
+
+        let modal = container(
+            column![
+                row![
+                    svg_icon("file", "#cbb8f4", 16.0),
+                    text(name)
+                        .size(13.5)
+                        .font(theme::FONT_UI_SEMIBOLD)
+                        .color(theme::TEXT_PRIMARY),
+                    space::horizontal(),
+                    button(text("-").size(13))
+                        .padding([3, 9])
+                        .style(theme::secondary_button_style)
+                        .on_press(Message::ImageViewerZoom(-0.25)),
+                    text(format!("{zoom_pct}%"))
+                        .size(11.5)
+                        .color(theme::TEXT_MUTED),
+                    button(text("+").size(13))
+                        .padding([3, 9])
+                        .style(theme::secondary_button_style)
+                        .on_press(Message::ImageViewerZoom(0.25)),
+                    button(svg_icon("close", "#a4aec4", 14.0))
+                        .padding([4, 6])
+                        .style(theme::ghost_button_style(false))
+                        .on_press(Message::CloseImageViewer),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                rule::horizontal(1),
+                scrollable(
+                    container(
+                        iced::widget::image(handle)
+                            .width(Length::Fixed(img_w))
+                            .content_fit(iced::ContentFit::Contain),
+                    )
+                    .width(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .padding(8),
+                )
+                .height(Length::Fixed(520.0)),
+                row![
+                    text(t(lang, "Görsel görüntüleyici"))
+                        .size(11)
+                        .color(theme::TEXT_DIM),
+                    space::horizontal(),
+                    text(img_path).size(10.5).color(theme::TEXT_DIM),
+                ],
+            ]
+            .spacing(10),
+        )
+        .padding(16)
+        .max_width(960)
+        .width(Length::Fill)
+        .style(theme::settings_overlay_style);
+
+        mouse_area(
+            container(mouse_area(modal).on_press(Message::Noop))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .padding(24)
+                .style(|_t| container::Style {
+                    background: Some(iced::Background::Color(iced::Color::from_rgba(
+                        0.0, 0.0, 0.0, 0.72,
+                    ))),
+                    ..Default::default()
+                }),
+        )
+        .on_press(Message::CloseImageViewer)
+        .into()
     }
 
     fn view_unified_header(&self) -> Element<'_, Message> {
@@ -5734,6 +6568,7 @@ impl KayrivaApp {
                                             ActivityKind::Tool => {
                                                 svg_icon("tools", "#a78bfa", 13.0)
                                             }
+                                            ActivityKind::Web => svg_icon("globe", "#60a5fa", 13.0),
                                             ActivityKind::Info => svg_icon(
                                                 if act.done { "check-circle" } else { "clock" },
                                                 if act.done { "#4ade80" } else { "#b8a6f2" },
@@ -6863,6 +7698,13 @@ impl KayrivaApp {
                     .style(theme::accent_badge_style),
             );
         }
+        if self.settings.web_search_enabled {
+            controls = controls.push(
+                container(text("Web").size(11).color(theme::ACCENT))
+                    .padding([2, 7])
+                    .style(theme::accent_badge_style),
+            );
+        }
         if let Some(mode) = &self.active_workflow_mode {
             controls = controls.push(
                 button(
@@ -6944,6 +7786,79 @@ impl KayrivaApp {
             .width(Length::Fill)
             .style(theme::card_style);
             wrap = wrap.push(bar);
+        }
+
+        if !self.chat_attachments.is_empty() {
+            let mut chips = Row::new().spacing(6).align_y(Alignment::Center);
+            for att in &self.chat_attachments {
+                let chip_label = match att.kind {
+                    AttachmentKind::Image => format!("🖼 {}", att.name),
+                    AttachmentKind::Pdf => format!("📄 {}", att.name),
+                    AttachmentKind::Text => format!("📎 {}", att.name),
+                };
+                let open_msg = if att.kind == AttachmentKind::Image {
+                    Message::OpenImageViewer(att.path.clone())
+                } else {
+                    Message::Noop
+                };
+                chips = chips.push(
+                    container(
+                        row![
+                            button(text(chip_label).size(11).color(theme::TEXT_PRIMARY))
+                                .padding([2, 4])
+                                .style(theme::ghost_button_style(false))
+                                .on_press(open_msg),
+                            button(svg_icon("close", "#828da6", 10.0))
+                                .padding([2, 3])
+                                .style(theme::ghost_button_style(false))
+                                .on_press(Message::RemoveAttachment(att.id.clone())),
+                        ]
+                        .spacing(2)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([2, 6])
+                    .style(theme::accent_badge_style),
+                );
+            }
+            wrap = wrap.push(
+                container(chips)
+                    .max_width(820)
+                    .width(Length::Fill),
+            );
+        }
+
+        if self.show_add_attachment {
+            wrap = wrap.push(
+                container(
+                    row![
+                        svg_icon("file", "#cbb8f4", 13.5),
+                        text_input(
+                            "PDF, Markdown, metin veya görsel dosya yolu…",
+                            &self.attachment_path_draft,
+                        )
+                        .on_input(Message::AttachmentPathDraftChanged)
+                        .on_submit(Message::AttachFileConfirm)
+                        .size(12.5)
+                        .padding([6, 10])
+                        .width(Length::Fill)
+                        .style(theme::input_style),
+                        button(text(t(lang, "Ekle")).size(12).font(theme::FONT_UI_MEDIUM))
+                            .padding([6, 12])
+                            .style(theme::primary_button_style)
+                            .on_press(Message::AttachFileConfirm),
+                        button(svg_icon("close", "#828da6", 12.0))
+                            .padding([5, 7])
+                            .style(theme::ghost_button_style(false))
+                            .on_press(Message::ToggleAddAttachment),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([8, 10])
+                .max_width(820)
+                .width(Length::Fill)
+                .style(theme::card_style),
+            );
         }
 
         if self.study_builder.open {
@@ -7032,6 +7947,12 @@ impl KayrivaApp {
                     ),
                 ]
                 .spacing(6),
+                mode_tile(
+                    "globe",
+                    "Web araması",
+                    self.settings.web_search_enabled,
+                    Message::ToggleWebSearch,
+                ),
             ]
             .spacing(6),
         );
@@ -7059,6 +7980,18 @@ impl KayrivaApp {
 
         card_col = card_col.push(rule::horizontal(1));
         let mut quick_row = row![
+            button(
+                row![
+                    svg_icon("file", "#cbb8f4", 13.5),
+                    text(t(lang, "Ek dosya / Görsel")).size(12).font(theme::FONT_UI_MEDIUM),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([7, 10])
+            .style(theme::secondary_button_style)
+            .on_press(Message::ToggleAddAttachment),
             button(
                 row![
                     svg_icon("folder", "#a4aec4", 13.5),

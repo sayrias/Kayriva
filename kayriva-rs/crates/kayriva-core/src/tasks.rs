@@ -159,6 +159,7 @@ impl TaskRegistry {
                 c.args(["-lc", &cmd_str]);
                 c
             };
+            crate::process_util::suppress_console_tokio(&mut cmd);
             cmd.current_dir(&cwd)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -274,7 +275,9 @@ pub fn send_desktop_notification(title: impl Into<String>, body: impl Into<Strin
                      $toast = [Windows.UI.Notifications.ToastNotification]::new($t); \
                      [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Kayriva').Show($toast)"
                 );
-                let _ = tokio::process::Command::new("powershell")
+                let mut ps_cmd = tokio::process::Command::new("powershell");
+                crate::process_util::suppress_console_tokio(&mut ps_cmd);
+                let _ = ps_cmd
                     .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
                     .output()
                     .await;

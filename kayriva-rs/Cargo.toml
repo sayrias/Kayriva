@@ -7,7 +7,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2.0.0-beta.1"
+version = "2.0.0-beta.2"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -25,4 +25,4 @@ subtle = "2"
 rusqlite = { version = "0.32", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
 bytes = "1"
-iced = { version = "0.14", features = ["tokio", "markdown", "highlighter", "svg"] }
+iced = { version = "0.14", features = ["tokio", "markdown", "highlighter", "svg", "image"] }

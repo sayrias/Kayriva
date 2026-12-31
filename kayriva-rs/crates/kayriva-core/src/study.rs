@@ -720,7 +720,9 @@ fn extract_pdf_text_ocr(path: &std::path::Path) -> Option<String> {
         return None;
     }
     let prefix = tmp_dir.join("page");
-    let rendered = std::process::Command::new("pdftoppm")
+    let mut pdftoppm = std::process::Command::new("pdftoppm");
+    crate::process_util::suppress_console(&mut pdftoppm);
+    let rendered = pdftoppm
         .args(["-png", "-f", "1", "-l", "5"])
         .arg(path)
         .arg(&prefix)
@@ -740,13 +742,17 @@ fn extract_pdf_text_ocr(path: &std::path::Path) -> Option<String> {
 
     let mut out = String::new();
     for page in pages {
-        let mut res = std::process::Command::new("tesseract")
+        let mut tess1 = std::process::Command::new("tesseract");
+        crate::process_util::suppress_console(&mut tess1);
+        let mut res = tess1
             .arg(&page)
             .arg("stdout")
             .args(["-l", "tur+eng"])
             .output();
         if !matches!(res, Ok(ref o) if o.status.success()) {
-            res = std::process::Command::new("tesseract")
+            let mut tess2 = std::process::Command::new("tesseract");
+            crate::process_util::suppress_console(&mut tess2);
+            res = tess2
                 .arg(&page)
                 .arg("stdout")
                 .output();
@@ -789,7 +795,9 @@ pub fn extract_source_text(path: &std::path::Path) -> Result<String, String> {
         let pdftotext = if embedded.is_some() {
             embedded
         } else {
-            std::process::Command::new("pdftotext")
+            let mut pdftxt = std::process::Command::new("pdftotext");
+            crate::process_util::suppress_console(&mut pdftxt);
+            pdftxt
                 .arg(path)
                 .arg("-")
                 .output()
