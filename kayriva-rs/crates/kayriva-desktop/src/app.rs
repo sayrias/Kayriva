@@ -2380,6 +2380,15 @@ impl KayrivaApp {
                     }
                     Ok(results) => {
                         let mut ctx = format_web_context(&prompt, &results);
+                        let eff_ctx = if self.settings.context == 0 {
+                            8192usize
+                        } else {
+                            self.settings.context as usize
+                        };
+                        let total_web_budget = (eff_ctx * 3 / 2).clamp(3_000, 14_000);
+                        let ok_count = pages.iter().filter(|(_, r)| r.is_ok()).count().max(1);
+                        let per_page_cap = (total_web_budget / ok_count).clamp(400, 2_800);
+                        let mut used_web_chars = ctx.chars().count();
                         if let Some(last) = self.messages.last_mut().filter(|m| m.role == "assistant") {
                             if let Some(group) = last.activity_groups.first_mut() {
                                 let ok_pages = pages.iter().filter(|(_, r)| r.is_ok()).count();
@@ -2405,9 +2414,17 @@ impl KayrivaApp {
                                 for (purl, pres) in &pages {
                                     match pres {
                                         Ok(excerpt) => {
-                                            ctx.push_str(&format!(
-                                                "\n--- Sayfa içeriği ({purl}) ---\n{excerpt}\n"
-                                            ));
+                                            if used_web_chars < total_web_budget {
+                                                let room = total_web_budget - used_web_chars;
+                                                let clipped: String = excerpt
+                                                    .chars()
+                                                    .take(per_page_cap.min(room))
+                                                    .collect();
+                                                used_web_chars += clipped.chars().count();
+                                                ctx.push_str(&format!(
+                                                    "\n--- Sayfa içeriği ({purl}) ---\n{clipped}\n"
+                                                ));
+                                            }
                                             group.items.push(ActivityEntry {
                                                 kind: ActivityKind::Web,
                                                 label: format!("Sayfa okundu ({} kar.)", excerpt.chars().count()),
@@ -6984,6 +7001,27 @@ impl KayrivaApp {
                     );
                 } else {
                     let mut assistant_col = Column::new().spacing(10).width(Length::Fill);
+                    let is_streaming_here = self.streaming && idx + 1 == self.messages.len();
+                    if is_streaming_here
+                        && msg.reasoning.is_empty()
+                        && msg.activity_groups.is_empty()
+                    {
+                        let secs = self
+                            .stream_started_at
+                            .map(|t| t.elapsed().as_secs())
+                            .unwrap_or(0);
+                        let live_lbl = if secs > 0 {
+                            format!("Çalışıyor… · {secs} sn")
+                        } else {
+                            "Çalışıyor…".to_string()
+                        };
+                        assistant_col = assistant_col.push(
+                            text(live_lbl)
+                                .size(12.5)
+                                .font(theme::FONT_UI_MEDIUM)
+                                .color(theme::TEXT_MUTED),
+                        );
+                    }
                     if !msg.reasoning.is_empty() || !msg.activity_groups.is_empty() {
                         let total_steps: usize =
                             msg.activity_groups.iter().map(|g| g.items.len()).sum();
@@ -7424,7 +7462,9 @@ impl KayrivaApp {
                             .on_press(Message::SelectSideTab(SideTab::Review)),
                         );
                     }
-                    assistant_col = assistant_col.push(actions);
+                    if !is_streaming_here && !msg.content.trim().is_empty() {
+                        assistant_col = assistant_col.push(actions);
+                    }
                     stream_col = stream_col.push(assistant_col);
                 }
             }

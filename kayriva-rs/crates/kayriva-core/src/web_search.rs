@@ -387,6 +387,8 @@ pub fn refine_search_query(raw: &str) -> String {
         "ara", "araştır", "arastir", "anlat", "nedir", "hakkında", "hakkinda", "için",
         "icin", "ama", "veya", "ile", "bir", "bi", "şu", "su", "bu", "şey", "sey",
         "olarak", "gibi", "daha", "çok", "cok", "nasıl", "nasil", "neden", "niye",
+        "internette", "internetten", "internet", "webde", "webten", "web", "online",
+        "googleda", "google'da", "vikipedide", "wikipediada", "bak", "bakar", "söyle",
         "please", "find", "me", "give", "show", "tell", "about", "what", "is", "are",
         "the", "for", "and", "can", "you", "want", "need", "search",
     ];

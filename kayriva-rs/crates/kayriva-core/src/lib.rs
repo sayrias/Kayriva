@@ -1631,6 +1631,10 @@ Başarılar!"#;
             refine_search_query("please tell me about Rust async"),
             "Rust async"
         );
+        assert_eq!(refine_search_query("naber nedir internette araştır"), "naber");
+        assert!(should_skip_web_search(&refine_search_query(
+            "naber nedir internette araştır"
+        )));
         let script = build_windows_silent_installer_script(
             r"C:\updates\Kayriva-Setup.exe",
             r"C:\Apps\Kayriva.exe",
