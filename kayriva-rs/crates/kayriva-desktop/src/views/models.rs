@@ -1,5 +1,6 @@
 use crate::app::KayrivaApp;
 use crate::icons::svg_icon;
+use crate::i18n::t;
 use crate::state::{group_and_sort_catalog, Message, ModelsFilter, ModelsSort, ModelsViewMode};
 use crate::theme;
 use iced::widget::{
@@ -392,6 +393,55 @@ pub fn view_models_page(app: &KayrivaApp) -> Element<'_, Message> {
         );
     }
 
+    if let Some(dl) = &app.local_download {
+        let pct = if dl.total_bytes > 0 {
+            ((dl.done_bytes as f64 / dl.total_bytes as f64) * 100.0).clamp(0.0, 100.0) as f32
+        } else {
+            0.0
+        };
+        let done_gb = dl.done_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+        let total_gb = dl.total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+        let part_tag = if dl.part_count > 1 {
+            format!(" · Parça {}/{}", dl.part_index, dl.part_count)
+        } else {
+            String::new()
+        };
+        let speed_tag = if dl.speed_mb_s >= 0.1 {
+            format!(" · {:.1} MB/s", dl.speed_mb_s)
+        } else {
+            String::new()
+        };
+        content = content.push(
+            container(
+                column![
+                    row![
+                        text(format!("{} · {}{}", dl.name, dl.phase_label, part_tag))
+                            .size(12.5)
+                            .font(theme::FONT_UI_SEMIBOLD)
+                            .color(theme::TEXT_PRIMARY),
+                        space::horizontal(),
+                        text(format!("{pct:.0}% · {done_gb:.2}/{total_gb:.2} GB{speed_tag}"))
+                            .size(11.5)
+                            .font(theme::FONT_MONO)
+                            .color(theme::ACCENT),
+                        button(text("İptal").size(11).font(theme::FONT_UI_MEDIUM))
+                            .padding([4, 9])
+                            .style(theme::danger_button_style)
+                            .on_press(Message::CancelLocalDownload),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    iced::widget::progress_bar(0.0..=100.0, pct)
+                        .girth(6.0),
+                ]
+                .spacing(6),
+            )
+            .padding([10, 12])
+            .width(Length::Fill)
+            .style(theme::card_style),
+        );
+    }
+
     if !app.remote_status_note.is_empty() {
         content = content.push(
             container(
@@ -482,6 +532,7 @@ pub fn view_models_page(app: &KayrivaApp) -> Element<'_, Message> {
 
     match app.models_view {
         ModelsViewMode::Families => {
+            let lang = &app.settings.language;
             for group in groups {
                 let chosen_idx = app
                     .selected_family_variants
@@ -509,15 +560,30 @@ pub fn view_models_page(app: &KayrivaApp) -> Element<'_, Message> {
                 let family_key = group.family_key.clone();
                 let label_lookup = variant_labels.clone();
                 let is_selected = app.settings.default_model == selected.id;
+                let sel_fname = selected.filename.to_ascii_lowercase();
+                let is_installed = app.installed_models.iter().any(|m| {
+                    m.id == selected.id
+                        || (!sel_fname.is_empty()
+                            && m.path.to_ascii_lowercase().ends_with(&sel_fname))
+                });
 
-                let action_btn = if app.settings.remote_enabled && app.download_target != "local" {
-                    button(text("Uzakta indir").size(12).font(theme::FONT_UI_MEDIUM))
+                let is_downloading_this = app
+                    .local_download
+                    .as_ref()
+                    .is_some_and(|d| d.model_id == selected.id);
+                let action_btn = if is_downloading_this {
+                    button(text("İptal").size(12).font(theme::FONT_UI_MEDIUM))
+                        .padding([6, 12])
+                        .style(theme::danger_button_style)
+                        .on_press(Message::CancelLocalDownload)
+                } else if app.settings.remote_enabled && app.download_target != "local" {
+                    button(text(t(lang, "Uzakta indir")).size(12).font(theme::FONT_UI_MEDIUM))
                         .padding([6, 12])
                         .style(theme::primary_button_style)
                         .on_press(Message::StartRemoteDownload(selected.id.clone()))
-                } else {
+                } else if is_installed {
                     button(
-                        text(if is_selected { "Seçili" } else { "Seç" })
+                        text(if is_selected { t(lang, "Seçili") } else { t(lang, "Seç") })
                             .size(12)
                             .font(theme::FONT_UI_MEDIUM),
                     )
@@ -530,6 +596,11 @@ pub fn view_models_page(app: &KayrivaApp) -> Element<'_, Message> {
                         }
                     })
                     .on_press(Message::SelectQuickModel(selected.id.clone()))
+                } else {
+                    button(text(t(lang, "İndir")).size(12).font(theme::FONT_UI_MEDIUM))
+                        .padding([6, 14])
+                        .style(theme::primary_button_style)
+                        .on_press(Message::StartRemoteDownload(selected.id.clone()))
                 };
 
                 let mut meta_row = row![
@@ -543,6 +614,18 @@ pub fn view_models_page(app: &KayrivaApp) -> Element<'_, Message> {
                 ]
                 .spacing(5)
                 .align_y(Alignment::Center);
+                if is_installed {
+                    meta_row = meta_row.push(
+                        container(
+                            text(t(lang, "Yüklü"))
+                                .size(10)
+                                .font(theme::FONT_UI_MEDIUM)
+                                .color(theme::DIFF_ADD),
+                        )
+                        .padding([1, 6])
+                        .style(theme::badge_style),
+                    );
+                }
                 let mut cap_labels: Vec<&str> = Vec::new();
                 if selected.category.to_lowercase().contains("uncensor")
                     || selected.name.to_lowercase().contains("uncensor")
@@ -628,19 +711,26 @@ pub fn view_models_page(app: &KayrivaApp) -> Element<'_, Message> {
             }
         }
         ModelsViewMode::Variants => {
+            let lang = &app.settings.language;
             let all_variants: Vec<_> = groups.into_iter().flat_map(|g| g.variants).collect();
             let total_variants = all_variants.len();
             for v in all_variants.into_iter().take(300) {
+                    let v_fname = v.filename.to_ascii_lowercase();
+                    let v_installed = app.installed_models.iter().any(|m| {
+                        m.id == v.id
+                            || (!v_fname.is_empty()
+                                && m.path.to_ascii_lowercase().ends_with(&v_fname))
+                    });
                     let action_btn =
                         if app.settings.remote_enabled && app.download_target != "local" {
-                            button(text("Uzakta indir").size(11.5).font(theme::FONT_UI_MEDIUM))
+                            button(text(t(lang, "Uzakta indir")).size(11.5).font(theme::FONT_UI_MEDIUM))
                                 .padding([5, 10])
                                 .style(theme::primary_button_style)
                                 .on_press(Message::StartRemoteDownload(v.id.clone()))
-                        } else {
+                        } else if v_installed {
                             let is_sel = app.settings.default_model == v.id;
                             button(
-                                text(if is_sel { "Seçili" } else { "Seç" })
+                                text(if is_sel { t(lang, "Seçili") } else { t(lang, "Seç") })
                                     .size(11.5)
                                     .font(theme::FONT_UI_MEDIUM),
                             )
@@ -653,6 +743,11 @@ pub fn view_models_page(app: &KayrivaApp) -> Element<'_, Message> {
                                 }
                             })
                             .on_press(Message::SelectQuickModel(v.id.clone()))
+                        } else {
+                            button(text(t(lang, "İndir")).size(11.5).font(theme::FONT_UI_MEDIUM))
+                                .padding([5, 12])
+                                .style(theme::primary_button_style)
+                                .on_press(Message::StartRemoteDownload(v.id.clone()))
                         };
                     let card = container(
                         row![

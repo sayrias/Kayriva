@@ -438,6 +438,18 @@ impl UiMessage {
 }
 
 #[derive(Debug, Clone)]
+pub struct ActiveLocalDownload {
+    pub model_id: String,
+    pub name: String,
+    pub phase_label: String,
+    pub done_bytes: u64,
+    pub total_bytes: u64,
+    pub part_index: usize,
+    pub part_count: usize,
+    pub speed_mb_s: f64,
+}
+
+#[derive(Debug, Clone)]
 pub enum Message {
     // Sidebar / Chats / Projects
     NewChat,
@@ -614,6 +626,8 @@ pub enum Message {
     SelectFamilyVariant(String, usize),
     SetDownloadTarget(String),
     StartRemoteDownload(String),
+    CancelLocalDownload,
+    LocalDownloadProgress(ActiveLocalDownload),
     LocalModelDownloadCompleted(Result<String, String>),
     HfSyncRepoChanged(String),
     SyncHfCatalog,
@@ -798,7 +812,14 @@ pub const DEFAULT_SKILLS: &[(&str, &str)] = &[
 
 pub fn family_key_for_model(m: &CatalogModel) -> String {
     if !m.repo.trim().is_empty() {
-        return m.repo.to_lowercase();
+        let mut key = m.repo.trim().to_lowercase();
+        for suffix in ["-i1-gguf", "-imatrix-gguf", "-gguf", "-i1"] {
+            if let Some(stripped) = key.strip_suffix(suffix) {
+                key = stripped.to_string();
+                break;
+            }
+        }
+        return key;
     }
     let mut base = m.name.to_lowercase();
     if let Some(pos) = base.rfind('(') {

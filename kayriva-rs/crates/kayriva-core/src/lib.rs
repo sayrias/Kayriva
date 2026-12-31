@@ -68,8 +68,8 @@ pub use web_search::{
     allow_page_fetch, extract_readable_html_text, fetch_page_text, format_web_context,
     is_public_web_url, parse_brave_search_json, parse_duckduckgo_html, parse_tavily_search_json,
     parse_wikipedia_search_json, refine_search_query, resolve_contextual_search_query,
-    resolve_page_fetch_limit, search_provider_needs_key, search_web_real,
-    search_web_with_provider, should_skip_web_search, WebSearchResult,
+    resolve_page_fetch_limit, sanitize_planned_query, search_provider_needs_key,
+    search_web_real, search_web_with_provider, should_skip_web_search, WebSearchResult,
 };
 pub use workspace::{
     builtin_coding_tools_schema, capture_workspace_checkpoint, create_git_worktree, edit_text_file,
@@ -1609,5 +1609,47 @@ Başarılar!"#;
         assert!(script.contains("/S"));
         assert!(script.contains("4242"));
         assert!(script.contains(r#"start "" "C:\Apps\Kayriva.exe""#));
+    }
+
+    #[test]
+    fn web_search_skips_continuations_and_followups() {
+        for msg in [
+            "devam et",
+            "Devam",
+            "devamını yaz",
+            "kaldığın yerden devam et",
+            "continue",
+            "daha detay",
+            "evet",
+            "hayır",
+            "özetle",
+            "örnek ver",
+            "niye",
+            "bunu açıkla",
+        ] {
+            assert!(
+                should_skip_web_search(msg),
+                "expected web search to skip follow-up: {msg}"
+            );
+        }
+        assert!(!should_skip_web_search("Cessna 172 3d print model"));
+        assert!(!should_skip_web_search("31 Mart Vakası"));
+    }
+
+    #[test]
+    fn sanitize_planned_query_cleans_llm_output_and_falls_back_on_noise() {
+        assert_eq!(
+            sanitize_planned_query("\"Cessna 172 free 3D print model\"\n", "fallback"),
+            "Cessna 172 free 3D print model"
+        );
+        assert_eq!(
+            sanitize_planned_query("Sorgu: Rust iced 0.14 tutorial", "fallback"),
+            "Rust iced 0.14 tutorial"
+        );
+        assert_eq!(
+            sanitize_planned_query("Üzgünüm, yardımcı olamam.", "fallback"),
+            "fallback"
+        );
+        assert_eq!(sanitize_planned_query("   ", "fallback"), "fallback");
     }
 }

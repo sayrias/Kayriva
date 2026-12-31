@@ -279,6 +279,7 @@ pub fn t(lang: &str, tr: &'static str) -> &'static str {
         "Devam et" => "Continue",
         "Sınırsız" => "Unlimited",
         "Kur ve yeniden başlat" => "Install & restart",
+        "Uzakta indir" => "Remote download",
         "İndir ve doğrula" => "Download & verify",
         "Klasörü aç" => "Open folder",
         "Görsel görüntüleyici" => "Image viewer",

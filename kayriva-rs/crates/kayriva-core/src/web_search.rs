@@ -203,7 +203,8 @@ pub fn parse_duckduckgo_html(html: &str) -> Vec<WebSearchResult> {
     results
 }
 
-/// Returns `true` for trivial greetings/acks that should skip web search even if enabled.
+/// Returns `true` for trivial greetings, acks, continuations, or bare follow-ups that should
+/// skip web search even when the Web toggle is on.
 pub fn should_skip_web_search(query: &str) -> bool {
     let norm = query
         .trim()
@@ -229,13 +230,61 @@ pub fn should_skip_web_search(query: &str) -> bool {
             | "hello"
             | "hey"
             | "ok"
+            | "okey"
             | "tamam"
+            | "peki"
+            | "sonra"
+            | "evet"
+            | "hayır"
+            | "hayir"
+            | "olur"
+            | "yok"
+            | "yes"
+            | "no"
             | "teşekkürler"
             | "tesekkurler"
             | "sağol"
             | "sagol"
             | "thanks"
             | "thank you"
+            | "devam"
+            | "devam et"
+            | "tamam devam"
+            | "devamını yaz"
+            | "devamini yaz"
+            | "devamını getir"
+            | "devamini getir"
+            | "kaldığın yerden devam et"
+            | "kaldigin yerden devam et"
+            | "continue"
+            | "go on"
+            | "keep going"
+            | "daha detay"
+            | "daha detaylı"
+            | "daha detayli"
+            | "daha fazla"
+            | "özetle"
+            | "ozetle"
+            | "kısalt"
+            | "kisalt"
+            | "uzat"
+            | "tekrar yaz"
+            | "yeniden yaz"
+            | "örnek ver"
+            | "ornek ver"
+            | "düzelt"
+            | "duzelt"
+            | "anlamadım"
+            | "anlamadim"
+            | "bunu anlat"
+            | "bunu açıkla"
+            | "bunu acikla"
+            | "açıkla"
+            | "acikla"
+            | "niye"
+            | "neden"
+            | "nasıl"
+            | "nasil"
     )
 }
 
@@ -301,6 +350,34 @@ async fn search_wikipedia(
         return Vec::new();
     };
     parse_wikipedia_search_json(lang, &val)
+}
+
+/// Sanitizes a search query produced by an LLM planner; falls back to `fallback` if empty or noisy.
+pub fn sanitize_planned_query(raw: &str, fallback: &str) -> String {
+    let first_line = raw
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let cleaned = first_line
+        .trim_matches(['"', '\'', '`', ' ', '.', ':', ';'])
+        .replace("query:", "")
+        .replace("Query:", "")
+        .replace("Sorgu:", "")
+        .trim()
+        .trim_matches(['"', '\'', '`'])
+        .trim()
+        .to_string();
+    let word_count = cleaned.split_whitespace().count();
+    if cleaned.is_empty()
+        || word_count > 10
+        || cleaned.len() > 120
+        || cleaned.to_lowercase().contains("sorry")
+        || cleaned.to_lowercase().contains("üzgünüm")
+    {
+        return fallback.to_string();
+    }
+    cleaned
 }
 
 /// Strips conversational Turkish/English filler words so search engines receive focused keywords.
