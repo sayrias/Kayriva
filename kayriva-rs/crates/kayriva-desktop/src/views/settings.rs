@@ -135,6 +135,70 @@ pub fn view_settings_overlay(app: &KayrivaApp) -> Element<'_, Message> {
         SettingsSection::Guide => view_guide(app),
     };
 
+    let download_log_drawer: Element<'_, Message> = if app.download_log.is_empty() {
+        space::vertical().height(0.0).into()
+    } else {
+        let last_line = app.download_log.last().map(|s| s.as_str()).unwrap_or("");
+        let mut drawer_col = Column::new().spacing(4).push(
+            row![
+                button(
+                    row![
+                        svg_icon("terminal", "#b8a6f2", 12.5),
+                        text(if app.download_log_open {
+                            "İndirme günlüğü".to_string()
+                        } else {
+                            format!("Günlük: {last_line}")
+                        })
+                        .size(11.5)
+                        .font(theme::FONT_MONO)
+                        .color(theme::TEXT_SECONDARY),
+                        svg_icon(
+                            if app.download_log_open {
+                                "chevron-down"
+                            } else {
+                                "chevron-right"
+                            },
+                            "#636b7e",
+                            11.0,
+                        ),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([3, 6])
+                .style(theme::ghost_button_style(false))
+                .on_press(Message::ToggleDownloadLogDrawer),
+                button(text("Temizle").size(11).color(theme::TEXT_DIM))
+                    .padding([2, 7])
+                    .style(theme::ghost_button_style(false))
+                    .on_press(Message::ClearDownloadLog),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+        if app.download_log_open {
+            let mut lines_col = Column::new().spacing(2);
+            for line in app.download_log.iter().rev().take(12).rev() {
+                lines_col = lines_col.push(
+                    text(line)
+                        .size(11)
+                        .font(theme::FONT_MONO)
+                        .color(theme::TEXT_MUTED),
+                );
+            }
+            drawer_col = drawer_col.push(
+                scrollable(container(lines_col).padding([4, 6]).width(Length::Fill))
+                    .height(Length::Fixed(110.0)),
+            );
+        }
+        container(drawer_col)
+            .padding([6, 10])
+            .width(Length::Fill)
+            .style(theme::reasoning_box_style)
+            .into()
+    };
+
     let overlay_card = mouse_area(
         container(
             column![
@@ -150,6 +214,7 @@ pub fn view_settings_overlay(app: &KayrivaApp) -> Element<'_, Message> {
                 ]
                 .spacing(16)
                 .height(Length::Fill),
+                download_log_drawer,
             ]
             .spacing(12)
             .padding(20),

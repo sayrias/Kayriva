@@ -48,7 +48,7 @@ use kayriva_core::{
     allow_page_fetch, apply_downloaded_update, auto_section_from_reply, build_checklist_prompt, build_flashcards_prompt,
     build_mindmap_prompt, build_quiz_prompt, builtin_coding_tools_schema,
     capture_workspace_checkpoint, check_github_update, complete_chat_once, create_git_worktree,
-    discover_local_mcp_configs, discover_local_skills, download_parallel,
+    discover_local_mcp_configs, discover_local_skills, download_parallel_logged,
     download_verified_update, edit_text_file, export_chat_html, export_chat_markdown,
     export_git_patch, export_srs_to_anki_tsv, export_study_sheet_markdown,
     extract_interactive_widgets, extract_source_text, fetch_official_mcp_registry,
@@ -93,6 +93,8 @@ pub struct KayrivaApp {
     pub editor_content: text_editor::Content,
     pub local_download: Option<ActiveLocalDownload>,
     pub local_download_abort: Option<iced::task::Handle>,
+    pub download_log: Vec<String>,
+    pub download_log_open: bool,
     pub streaming: bool,
     pub stream_abort: Option<iced::task::Handle>,
     pub last_stopped: bool,
@@ -423,6 +425,8 @@ impl KayrivaApp {
             editor_content: text_editor::Content::new(),
             local_download: None,
             local_download_abort: None,
+            download_log: Vec::new(),
+            download_log_open: true,
             streaming: false,
             stream_abort: None,
             last_stopped: false,
@@ -593,6 +597,21 @@ impl KayrivaApp {
             }
         }
         &self.local_hardware
+    }
+
+    fn push_download_log(&mut self, line: impl Into<String>) {
+        let now_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let h = (now_s / 3600) % 24;
+        let m = (now_s / 60) % 60;
+        let s = now_s % 60;
+        self.download_log.push(format!("[{h:02}:{m:02}:{s:02}] {}", line.into()));
+        if self.download_log.len() > 80 {
+            let drain = self.download_log.len() - 80;
+            self.download_log.drain(0..drain);
+        }
     }
 
     fn spawn_web_search_task(&mut self, prompt: String) -> Task<Message> {
@@ -5301,6 +5320,7 @@ impl KayrivaApp {
                 let client = self.http.clone();
                 self.local_engine_busy = true;
                 self.local_engine_status = format!("İndiriliyor ({backend})…");
+                self.push_download_log(format!("Motor indirme başladı: llama.cpp ({backend})"));
                 self.status_line = format!("llama.cpp ({backend}) indiriliyor ve SHA-256 doğrulanıyor…");
                 Task::perform(
                     async move {
@@ -5315,6 +5335,7 @@ impl KayrivaApp {
                 match res {
                     Ok(msg) => {
                         self.refresh_local_engine_status();
+                        self.push_download_log(msg.clone());
                         self.status_line = msg.clone();
                         if self.settings.desktop_notifications {
                             send_desktop_notification("Kayriva", msg);
@@ -5322,6 +5343,7 @@ impl KayrivaApp {
                     }
                     Err(err) => {
                         self.local_engine_status = format!("Hata: {err}");
+                        self.push_download_log(format!("Motor indirme hatası: {err}"));
                         self.status_line = format!("Motor indirme hatası: {err}");
                     }
                 }
@@ -5686,6 +5708,8 @@ impl KayrivaApp {
                     });
                     self.remote_status_note.clear();
                     self.status_line = format!("{name} indiriliyor…");
+                    self.push_download_log(format!("Yerel model indirme başladı: {name} ({part_count} dosya, {:.2} GB)", total_all as f64 / (1024.0 * 1024.0 * 1024.0)));
+                    self.download_log_open = true;
                     let (task, handle) = Task::run(
                         iced::stream::channel(
                             32,
@@ -5702,12 +5726,23 @@ impl KayrivaApp {
                                         verify_bytes: 0,
                                         total_bytes: part_size,
                                     });
+                                    let (log_tx, mut log_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
                                     let dl_client = client.clone();
-                                    let mut dl_fut = Box::pin(download_parallel(dl_client, spec, tx));
+                                    let mut dl_fut = Box::pin(download_parallel_logged(dl_client, spec, tx, Some(log_tx)));
                                     let mut last_emit = std::time::Instant::now();
                                     let res = loop {
                                         tokio::select! {
-                                            r = &mut dl_fut => break r,
+                                            r = &mut dl_fut => {
+                                                while let Ok(line) = log_rx.try_recv() {
+                                                    let _ = out.send(Message::DownloadLogLine(line)).await;
+                                                }
+                                                break r;
+                                            }
+                                            maybe_log = log_rx.recv() => {
+                                                if let Some(line) = maybe_log {
+                                                    let _ = out.send(Message::DownloadLogLine(line)).await;
+                                                }
+                                            }
                                             changed = rx.changed() => {
                                                 if changed.is_ok() {
                                                     let snap = rx.borrow().clone();
@@ -5816,8 +5851,21 @@ impl KayrivaApp {
                     handle.abort();
                 }
                 self.local_download = None;
+                self.push_download_log("Yerel model indirmesi kullanıcı tarafından iptal edildi.");
                 self.remote_status_note = "Yerel model indirmesi iptal edildi.".to_string();
                 self.status_line = self.remote_status_note.clone();
+                Task::none()
+            }
+            Message::DownloadLogLine(line) => {
+                self.push_download_log(line);
+                Task::none()
+            }
+            Message::ToggleDownloadLogDrawer => {
+                self.download_log_open = !self.download_log_open;
+                Task::none()
+            }
+            Message::ClearDownloadLog => {
+                self.download_log.clear();
                 Task::none()
             }
             Message::LocalDownloadProgress(snap) => {
@@ -5830,6 +5878,7 @@ impl KayrivaApp {
                 match res {
                     Ok(msg) => {
                         self.installed_models = scan_local_installed_models(self.repo_root.as_deref());
+                        self.push_download_log(msg.clone());
                         if self.settings.mmproj_path.trim().is_empty() {
                             if let Some(mm_inst) = self
                                 .installed_models
@@ -5850,6 +5899,7 @@ impl KayrivaApp {
                     }
                     Err(err) => {
                         let m = format!("Yerel indirme hatası: {err}");
+                        self.push_download_log(m.clone());
                         self.remote_status_note = m.clone();
                         self.status_line = m;
                     }

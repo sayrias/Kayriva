@@ -28,7 +28,10 @@ pub use catalog::{
     ModelPart, SkillEntry, TrustAssessment, TrustTier,
 };
 pub use config::{parse_colab_snippet, ColabSnippet, RemoteServerEntry, Settings};
-pub use downloader::{download_parallel, DownloadError, DownloadPhase, DownloadProgress, DownloadSpec};
+pub use downloader::{
+    download_parallel, download_parallel_logged, DownloadError, DownloadPhase, DownloadProgress,
+    DownloadSpec,
+};
 pub use inference::{
     complete_chat_once, run_parallel_subagents, stream_chat, ChatRequest, InferenceError,
     RemoteAgentClient, SubagentResult, SubagentSpec,
