@@ -24,8 +24,8 @@ pub use catalog::{
     assess_extension_trust, assess_mcp_spec_trust, assess_skill_trust,
     discover_local_mcp_configs, discover_local_skills, fetch_official_mcp_registry, load_catalog,
     load_extension_catalog, load_verified_skill_hashes, parse_hf_gguf_variants,
-    parse_mcp_registry_response, sync_hf_repo_models, CatalogModel, ExtensionEntry, ModelPart,
-    SkillEntry, TrustAssessment, TrustTier,
+    parse_mcp_registry_response, sync_hf_repo_models, CatalogModel, ExtensionEntry, ModelMmproj,
+    ModelPart, SkillEntry, TrustAssessment, TrustTier,
 };
 pub use config::{parse_colab_snippet, ColabSnippet, RemoteServerEntry, Settings};
 pub use downloader::{download_parallel, DownloadError, DownloadPhase, DownloadProgress, DownloadSpec};
@@ -1589,6 +1589,19 @@ Başarılar!"#;
         assert_eq!(resolve_contextual_search_query("4)", Some(prev)), "31 Mart Vakası");
         assert_eq!(resolve_contextual_search_query("seçenek 1", Some(prev)), "31 (Sayı)");
         assert_eq!(resolve_contextual_search_query("Rust async", Some(prev)), "Rust async");
+    }
+
+    #[test]
+    fn catalog_deserializes_mmproj_for_vision_models() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../models/catalog.json");
+        let models = load_catalog(path).expect("catalog.json");
+        let vision = models
+            .iter()
+            .find(|m| m.mmproj.is_some())
+            .expect("at least one vision model with mmproj");
+        let mm = vision.mmproj.as_ref().unwrap();
+        assert!(!mm.filename.is_empty());
+        assert!(mm.size_bytes > 0);
     }
 
     #[test]

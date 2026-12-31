@@ -15,6 +15,21 @@ pub struct ModelPart {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ModelMmproj {
+    #[serde(default)]
+    pub repo: String,
+    pub filename: String,
+    #[serde(default)]
+    pub remote_filename: String,
+    #[serde(default)]
+    pub revision: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CatalogModel {
     pub id: String,
     pub name: String,
@@ -52,6 +67,8 @@ pub struct CatalogModel {
     pub tier: String,
     #[serde(default)]
     pub parts: Vec<ModelPart>,
+    #[serde(default, alias = "projector")]
+    pub mmproj: Option<ModelMmproj>,
 }
 
 pub fn load_catalog(path: impl AsRef<Path>) -> Result<Vec<CatalogModel>, std::io::Error> {
@@ -729,6 +746,7 @@ pub fn parse_hf_gguf_variants(repo: &str, api_json: &serde_json::Value) -> Vec<C
             format: "gguf".to_string(),
             tier: "community".to_string(),
             parts: Vec::new(),
+            mmproj: None,
         });
     }
     out

@@ -5682,6 +5682,7 @@ impl KayrivaApp {
                         part_index: 1,
                         part_count,
                         speed_mb_s: 0.0,
+                        eta_secs: None,
                     });
                     self.remote_status_note.clear();
                     self.status_line = format!("{name} indiriliyor…");
@@ -5721,6 +5722,16 @@ impl KayrivaApp {
                                                             emitted_nonzero = true;
                                                         }
                                                         let elapsed = started.elapsed().as_secs_f64().max(0.1);
+                                                        let speed_bps = cur_bytes as f64 / elapsed;
+                                                        let speed_mb_s = speed_bps / (1024.0 * 1024.0);
+                                                        let eta_secs = if matches!(snap.phase, DownloadPhase::Downloading)
+                                                            && speed_mb_s >= 0.1
+                                                            && total_all > cur_bytes
+                                                        {
+                                                            Some(((total_all - cur_bytes) as f64 / speed_bps).ceil() as u64)
+                                                        } else {
+                                                            None
+                                                        };
                                                         let phase_label = match snap.phase {
                                                             DownloadPhase::Verifying => "SHA-256 doğrulanıyor…",
                                                             DownloadPhase::Complete => "Tamamlandı",
@@ -5736,7 +5747,8 @@ impl KayrivaApp {
                                                             total_bytes: total_all.max(cur_bytes),
                                                             part_index: idx + 1,
                                                             part_count,
-                                                            speed_mb_s: (cur_bytes as f64 / (1024.0 * 1024.0)) / elapsed,
+                                                            speed_mb_s,
+                                                            eta_secs,
                                                         })).await;
                                                     }
                                                 }
@@ -5818,6 +5830,18 @@ impl KayrivaApp {
                 match res {
                     Ok(msg) => {
                         self.installed_models = scan_local_installed_models(self.repo_root.as_deref());
+                        if self.settings.mmproj_path.trim().is_empty() {
+                            if let Some(mm_inst) = self
+                                .installed_models
+                                .iter()
+                                .find(|m| m.label.to_ascii_lowercase().starts_with("mmproj"))
+                            {
+                                self.settings.mmproj_path = mm_inst.path.clone();
+                                if let Some(p) = &self.settings_path {
+                                    let _ = self.settings.save_to_file(p);
+                                }
+                            }
+                        }
                         self.remote_status_note = msg.clone();
                         self.status_line = msg.clone();
                         if self.settings.desktop_notifications {
@@ -8796,8 +8820,8 @@ fn build_local_download_specs(model: &CatalogModel, models_dir: &Path) -> Vec<Do
     } else {
         model.revision.as_str()
     };
-    if !model.parts.is_empty() {
-        return model
+    let mut specs: Vec<DownloadSpec> = if !model.parts.is_empty() {
+        model
             .parts
             .iter()
             .map(|part| {
@@ -8822,28 +8846,61 @@ fn build_local_download_specs(model: &CatalogModel, models_dir: &Path) -> Vec<Do
                     bearer_token: None,
                 }
             })
-            .collect();
-    }
-    let remote_file = if !model.remote_filename.is_empty() {
-        model.remote_filename.as_str()
+            .collect()
     } else {
-        model.filename.as_str()
-    };
-    vec![DownloadSpec {
-        url: format!(
-            "https://huggingface.co/{}/resolve/{rev}/{remote_file}",
-            model.repo
-        ),
-        dest: models_dir.join(&model.filename),
-        expected_size: model.size_bytes,
-        expected_sha256: if model.sha256.is_empty() {
-            None
+        let remote_file = if !model.remote_filename.is_empty() {
+            model.remote_filename.as_str()
         } else {
-            Some(model.sha256.clone())
-        },
-        streams: 4,
-        bearer_token: None,
-    }]
+            model.filename.as_str()
+        };
+        vec![DownloadSpec {
+            url: format!(
+                "https://huggingface.co/{}/resolve/{rev}/{remote_file}",
+                model.repo
+            ),
+            dest: models_dir.join(&model.filename),
+            expected_size: model.size_bytes,
+            expected_sha256: if model.sha256.is_empty() {
+                None
+            } else {
+                Some(model.sha256.clone())
+            },
+            streams: 4,
+            bearer_token: None,
+        }]
+    };
+    if let Some(mm) = &model.mmproj {
+        if !mm.filename.is_empty() {
+            let mm_repo = if mm.repo.is_empty() {
+                model.repo.as_str()
+            } else {
+                mm.repo.as_str()
+            };
+            let mm_rev = if mm.revision.is_empty() {
+                rev
+            } else {
+                mm.revision.as_str()
+            };
+            let mm_remote = if mm.remote_filename.is_empty() {
+                mm.filename.as_str()
+            } else {
+                mm.remote_filename.as_str()
+            };
+            specs.push(DownloadSpec {
+                url: format!("https://huggingface.co/{mm_repo}/resolve/{mm_rev}/{mm_remote}"),
+                dest: models_dir.join(&mm.filename),
+                expected_size: mm.size_bytes,
+                expected_sha256: if mm.sha256.is_empty() {
+                    None
+                } else {
+                    Some(mm.sha256.clone())
+                },
+                streams: 4,
+                bearer_token: None,
+            });
+        }
+    }
+    specs
 }
 
 fn scan_local_installed_models(repo_root: Option<&Path>) -> Vec<InstalledModel> {
@@ -10942,5 +10999,18 @@ mod tests {
         assert_eq!(specs[0].expected_sha256.as_deref(), Some("aaa"));
         assert!(specs[1].url.ends_with("/resolve/rev1/sub/Big-00002-of-00002.gguf"));
         assert_eq!(specs[1].expected_sha256, None);
+
+        split.mmproj = Some(kayriva_core::ModelMmproj {
+            repo: "org/Big-70B-GGUF".to_string(),
+            filename: "mmproj-Big-F16.gguf".to_string(),
+            remote_filename: String::new(),
+            revision: "rev1".to_string(),
+            sha256: "bbb".to_string(),
+            size_bytes: 50,
+        });
+        let with_mm = build_local_download_specs(&split, Path::new("/tmp/models"));
+        assert_eq!(with_mm.len(), 3);
+        assert!(with_mm[2].url.ends_with("/resolve/rev1/mmproj-Big-F16.gguf"));
+        assert_eq!(with_mm[2].expected_sha256.as_deref(), Some("bbb"));
     }
 }

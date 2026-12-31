@@ -447,6 +447,7 @@ pub struct ActiveLocalDownload {
     pub part_index: usize,
     pub part_count: usize,
     pub speed_mb_s: f64,
+    pub eta_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone)]

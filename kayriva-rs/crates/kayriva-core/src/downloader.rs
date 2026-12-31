@@ -167,36 +167,60 @@ pub async fn download_parallel(
             });
         }
     } else {
-        let mut req = apply_auth(
-            client.get(&effective_url).header("User-Agent", "Kayriva/2.0"),
-            spec.bearer_token.as_deref(),
-        )
-        .send()
-        .await?;
-        req = req.error_for_status()?;
-        let mut out = tokio::fs::File::create(&partial).await?;
-        let mut stream = req.bytes_stream();
-        let mut written = 0u64;
-        while let Some(chunk) = stream.next().await {
-            let bytes = chunk?;
-            out.write_all(&bytes).await?;
-            written += bytes.len() as u64;
+        let existing = tokio::fs::metadata(&partial)
+            .await
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let can_resume = existing > 0 && (total_size == 0 || existing < total_size);
+        if total_size > 0 && existing == total_size {
             let _ = progress.send(DownloadProgress {
                 phase: DownloadPhase::Downloading,
-                done_bytes: written,
+                done_bytes: existing,
                 verify_bytes: 0,
-                total_bytes: total_size.max(written),
+                total_bytes: total_size,
             });
+        } else {
+            let mut builder =
+                apply_auth(client.get(&effective_url).header("User-Agent", "Kayriva/2.0"), spec.bearer_token.as_deref());
+            if can_resume {
+                builder = builder.header(reqwest::header::RANGE, format!("bytes={existing}-"));
+            }
+            let mut req = builder.send().await?;
+            let resumed = can_resume && req.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+            if !resumed {
+                req = req.error_for_status()?;
+            }
+            let mut written = if resumed { existing } else { 0u64 };
+            let mut out = if resumed {
+                tokio::fs::OpenOptions::new()
+                    .write(true)
+                    .append(true)
+                    .open(&partial)
+                    .await?
+            } else {
+                tokio::fs::File::create(&partial).await?
+            };
+            let mut stream = req.bytes_stream();
+            while let Some(chunk) = stream.next().await {
+                let bytes = chunk?;
+                out.write_all(&bytes).await?;
+                written += bytes.len() as u64;
+                let _ = progress.send(DownloadProgress {
+                    phase: DownloadPhase::Downloading,
+                    done_bytes: written,
+                    verify_bytes: 0,
+                    total_bytes: total_size.max(written),
+                });
+            }
+            out.flush().await?;
+            if spec.expected_size > 0 && written != spec.expected_size {
+                return Err(DownloadError::Incomplete {
+                    got: written,
+                    expected: spec.expected_size,
+                });
+            }
+            total_size = written;
         }
-        out.flush().await?;
-        if spec.expected_size > 0 && written != spec.expected_size {
-            let _ = tokio::fs::remove_file(&partial).await;
-            return Err(DownloadError::Incomplete {
-                got: written,
-                expected: spec.expected_size,
-            });
-        }
-        total_size = written;
     }
 
     if let Some(expected_sha) = spec.expected_sha256.as_deref() {
