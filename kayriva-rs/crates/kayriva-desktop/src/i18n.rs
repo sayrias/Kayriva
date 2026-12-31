@@ -271,6 +271,13 @@ pub fn t(lang: &str, tr: &'static str) -> &'static str {
 
         // Wave 57 — Updater, attachments & image viewer
         "Ek dosya / Görsel" => "Attach file / Image",
+        "Ek dosya" => "Attach",
+        "Şablon" => "Template",
+        "Web arama motoru" => "Web search engine",
+        "Brave API env değişkeni" => "Brave API env var",
+        "Tavily API env değişkeni" => "Tavily API env var",
+        "Devam et" => "Continue",
+        "Sınırsız" => "Unlimited",
         "İndir ve doğrula" => "Download & verify",
         "Klasörü aç" => "Open folder",
         "Görsel görüntüleyici" => "Image viewer",

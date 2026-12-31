@@ -17,6 +17,7 @@ fn icon_paths(name: &str) -> &'static str {
         "thinking" => r#"<path d="M9 18h6M9 21h6M8 15c-6-5-2-13 4-13s10 8 4 13l-1 3H9Z"/>"#,
         "tools" => r#"<path d="m14 6 4-4a6 6 0 0 0-7 8L3 18a2 2 0 0 0 3 3l8-8a6 6 0 0 0 8-7l-4 4Z"/>"#,
         "send" => r#"<path d="M12 19V5M5 12l7-7 7 7"/>"#,
+        "stop" => r#"<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>"#,
         "code" => r#"<path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 20"/>"#,
         "globe" => r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z"/>"#,
         "book" => r#"<path d="M4 4h6l2 2 2-2h6v16h-6l-2 2-2-2H4ZM12 6v16"/>"#,

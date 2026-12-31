@@ -65,8 +65,9 @@ pub use updater::{
 };
 pub use web_search::{
     extract_readable_html_text, fetch_page_text, format_web_context, is_public_web_url,
-    parse_duckduckgo_html, parse_wikipedia_search_json, search_web_real, should_skip_web_search,
-    WebSearchResult,
+    parse_brave_search_json, parse_duckduckgo_html, parse_tavily_search_json,
+    parse_wikipedia_search_json, search_provider_needs_key, search_web_real,
+    search_web_with_provider, should_skip_web_search, WebSearchResult,
 };
 pub use workspace::{
     builtin_coding_tools_schema, capture_workspace_checkpoint, create_git_worktree, edit_text_file,
@@ -1505,5 +1506,39 @@ Başarılar!"#;
             "https://tr.wikipedia.org/wiki/Rust_(programlama_dili)"
         );
         assert!(parsed[0].snippet.contains("hızlı"));
+    }
+
+    #[test]
+    fn web_search_providers_parse_brave_tavily_and_key_requirements() {
+        assert!(!search_provider_needs_key("auto"));
+        assert!(!search_provider_needs_key("duckduckgo"));
+        assert!(!search_provider_needs_key("wikipedia"));
+        assert!(!search_provider_needs_key("searxng"));
+        assert!(search_provider_needs_key("brave"));
+        assert!(search_provider_needs_key("tavily"));
+
+        let brave = serde_json::json!({
+            "web": {
+                "results": [{
+                    "title": "Rust Lang",
+                    "url": "https://www.rust-lang.org/",
+                    "description": "Empowering everyone."
+                }]
+            }
+        });
+        let b_res = parse_brave_search_json(&brave);
+        assert_eq!(b_res.len(), 1);
+        assert_eq!(b_res[0].title, "Rust Lang");
+
+        let tavily = serde_json::json!({
+            "results": [{
+                "title": "Iced GUI",
+                "url": "https://iced.rs/",
+                "content": "Cross-platform GUI library."
+            }]
+        });
+        let t_res = parse_tavily_search_json(&tavily);
+        assert_eq!(t_res.len(), 1);
+        assert_eq!(t_res[0].url, "https://iced.rs/");
     }
 }

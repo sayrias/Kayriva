@@ -480,6 +480,8 @@ pub enum Message {
     ToggleDeepThinking,
     ToggleTools,
     ToggleWebSearch,
+    SetWebSearchProvider(String),
+    SetWebSearchApiKeyEnv(String),
     SetSearxngUrl(String),
     SetWebResearchPages(u32),
     WebSearchCompleted {
@@ -495,6 +497,8 @@ pub enum Message {
     CloseImageViewer,
     ImageViewerZoom(f32),
     SendPrompt,
+    StopStreaming,
+    ContinueLastResponse,
     StreamChunk(Result<SseEvent, String>),
     ToggleReasoning(usize),
     ToggleActivityRoot(usize),

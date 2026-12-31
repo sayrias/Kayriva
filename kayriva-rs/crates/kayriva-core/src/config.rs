@@ -95,6 +95,10 @@ pub struct Settings {
     pub tools_enabled: bool,
     #[serde(default)]
     pub web_search_enabled: bool,
+    #[serde(default = "default_web_search_provider")]
+    pub web_search_provider: String,
+    #[serde(default)]
+    pub web_search_api_key_env: String,
     #[serde(default)]
     pub searxng_url: String,
     #[serde(default = "default_web_research_pages")]
@@ -181,6 +185,10 @@ pub struct Settings {
     pub mcp_servers: Vec<serde_json::Value>,
     #[serde(default)]
     pub skill_enabled: HashMap<String, bool>,
+}
+
+fn default_web_search_provider() -> String {
+    "auto".to_string()
 }
 
 fn default_web_research_pages() -> u32 {
@@ -292,6 +300,8 @@ impl Default for Settings {
             plan_mode: false,
             tools_enabled: true,
             web_search_enabled: false,
+            web_search_provider: default_web_search_provider(),
+            web_search_api_key_env: String::new(),
             searxng_url: String::new(),
             web_research_pages: default_web_research_pages(),
             context: default_context(),

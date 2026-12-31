@@ -593,7 +593,12 @@ pub async fn start_local_engine(
     let models_url = format!("{base_url}/models");
 
     let start = Instant::now();
-    let timeout = Duration::from_secs(120);
+    let model_bytes = std::fs::metadata(&model_path).map(|m| m.len()).unwrap_or(0);
+    let timeout = if model_bytes >= 10 * 1024 * 1024 * 1024 || backend == "cpu" {
+        Duration::from_secs(300)
+    } else {
+        Duration::from_secs(120)
+    };
     loop {
         if let Ok(mut guard) = child_arc.lock() {
             if let Some(c) = guard.as_mut() {
@@ -649,8 +654,31 @@ pub async fn start_local_engine(
                     let _ = c.wait();
                 }
             }
+            let tail = std::fs::read_to_string(&log_path).unwrap_or_default();
+            let short: String = tail
+                .lines()
+                .rev()
+                .take(6)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join("\n");
             let _ = std::fs::remove_file(&log_path);
-            return Err("llama-server 120 sn içinde hazır olmadı.".to_string());
+            let secs = timeout.as_secs();
+            let hint = if backend == "cpu" {
+                "\nİpucu: CPU motoru büyük modellerde çok yavaş yüklenir; NVIDIA GPU varsa Ayarlar → Temel'den CUDA motorunu indirin."
+            } else {
+                ""
+            };
+            if short.is_empty() {
+                return Err(format!(
+                    "llama-server {secs} sn içinde hazır olmadı.{hint}"
+                ));
+            }
+            return Err(format!(
+                "llama-server {secs} sn içinde hazır olmadı.\n{short}{hint}"
+            ));
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }

@@ -157,8 +157,8 @@ pub fn window_frame_style(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(BG_SIDEBAR)),
         border: Border {
-            color: BORDER_STRONG,
-            width: 1.0,
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: 0.0.into(),
         },
         ..Default::default()

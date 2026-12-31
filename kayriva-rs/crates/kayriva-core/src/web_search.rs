@@ -303,6 +303,266 @@ async fn search_wikipedia(
     parse_wikipedia_search_json(lang, &val)
 }
 
+/// Returns `true` when the selected web search provider requires an API key env var.
+pub fn search_provider_needs_key(provider: &str) -> bool {
+    matches!(provider.trim().to_ascii_lowercase().as_str(), "brave" | "tavily")
+}
+
+/// Parses Brave Search Web API JSON into verified public web results.
+pub fn parse_brave_search_json(json: &serde_json::Value) -> Vec<WebSearchResult> {
+    let mut out = Vec::new();
+    let Some(items) = json
+        .get("web")
+        .and_then(|w| w.get("results"))
+        .and_then(|r| r.as_array())
+    else {
+        return out;
+    };
+    for item in items {
+        let u = item
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if !is_public_web_url(&u) {
+            continue;
+        }
+        let title = item
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&u)
+            .trim()
+            .to_string();
+        let snippet = item
+            .get("description")
+            .and_then(|v| v.as_str())
+            .map(strip_html_tags)
+            .unwrap_or_default();
+        out.push(WebSearchResult {
+            title,
+            url: u,
+            snippet,
+        });
+    }
+    out
+}
+
+/// Parses Tavily Search API JSON into verified public web results.
+pub fn parse_tavily_search_json(json: &serde_json::Value) -> Vec<WebSearchResult> {
+    let mut out = Vec::new();
+    let Some(items) = json.get("results").and_then(|r| r.as_array()) else {
+        return out;
+    };
+    for item in items {
+        let u = item
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if !is_public_web_url(&u) {
+            continue;
+        }
+        let title = item
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&u)
+            .trim()
+            .to_string();
+        let snippet = item
+            .get("content")
+            .and_then(|v| v.as_str())
+            .map(strip_html_tags)
+            .unwrap_or_default();
+        out.push(WebSearchResult {
+            title,
+            url: u,
+            snippet,
+        });
+    }
+    out
+}
+
+async fn search_duckduckgo(
+    client: &reqwest::Client,
+    clean: &str,
+    limit: usize,
+) -> Vec<WebSearchResult> {
+    let endpoints = [
+        ("https://html.duckduckgo.com/html/", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+        ("https://lite.duckduckgo.com/lite/", "Mozilla/5.0 (compatible; Kayriva/2.0; +https://github.com/sayrias/Kayriva)"),
+    ];
+    for (endpoint, ua) in endpoints {
+        let Ok(resp) = client
+            .get(endpoint)
+            .query(&[("q", clean)])
+            .timeout(std::time::Duration::from_secs(10))
+            .header("User-Agent", ua)
+            .header("Accept-Language", "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7")
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(html) = resp.text().await else {
+            continue;
+        };
+        let mut results = parse_duckduckgo_html(&html);
+        if !results.is_empty() {
+            results.truncate(limit);
+            return results;
+        }
+    }
+    Vec::new()
+}
+
+/// Runs a real HTTP web search using the selected provider (`auto`, `duckduckgo`, `wikipedia`,
+/// `searxng`, `brave`, `tavily`). API keys are read strictly from environment variables.
+pub async fn search_web_with_provider(
+    client: &reqwest::Client,
+    query: &str,
+    count: usize,
+    offline: bool,
+    provider: &str,
+    searx_url: Option<&str>,
+    api_key_env: Option<&str>,
+) -> Result<Vec<WebSearchResult>, String> {
+    if offline {
+        return Err("Çevrimdışı modda web araması kapalı.".to_string());
+    }
+    let clean = query.trim();
+    if clean.is_empty() {
+        return Err("Arama sorgusu boş.".to_string());
+    }
+    let limit = count.clamp(1, 10);
+    let prov = provider.trim().to_ascii_lowercase();
+
+    match prov.as_str() {
+        "searxng" => {
+            let base = searx_url
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "SearXNG URL ayarlanmamış (Ayarlar → Temel).".to_string())?;
+            return search_web_real(client, clean, limit, offline, Some(base)).await;
+        }
+        "brave" => {
+            let env_name = api_key_env
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("BRAVE_API_KEY");
+            let key = std::env::var(env_name)
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| {
+                    format!("Brave Search için ortam değişkeni bulunamadı: {env_name}")
+                })?;
+            let resp = client
+                .get("https://api.search.brave.com/res/v1/web/search")
+                .query(&[("q", clean), ("count", &limit.to_string())])
+                .timeout(std::time::Duration::from_secs(12))
+                .header("Accept", "application/json")
+                .header("X-Subscription-Token", key)
+                .send()
+                .await
+                .map_err(|e| format!("Brave Search bağlantı hatası: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Brave Search HTTP {} hatası.", resp.status()));
+            }
+            let body: serde_json::Value = resp
+                .json()
+                .await
+                .map_err(|e| format!("Brave Search JSON hatası: {e}"))?;
+            let mut results = parse_brave_search_json(&body);
+            if results.is_empty() {
+                return Err("Brave Search bu sorgu için sonuç döndürmedi.".to_string());
+            }
+            results.truncate(limit);
+            return Ok(results);
+        }
+        "tavily" => {
+            let env_name = api_key_env
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("TAVILY_API_KEY");
+            let key = std::env::var(env_name)
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| format!("Tavily için ortam değişkeni bulunamadı: {env_name}"))?;
+            let resp = client
+                .post("https://api.tavily.com/search")
+                .timeout(std::time::Duration::from_secs(12))
+                .json(&serde_json::json!({
+                    "api_key": key,
+                    "query": clean,
+                    "max_results": limit,
+                }))
+                .send()
+                .await
+                .map_err(|e| format!("Tavily bağlantı hatası: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Tavily HTTP {} hatası.", resp.status()));
+            }
+            let body: serde_json::Value = resp
+                .json()
+                .await
+                .map_err(|e| format!("Tavily JSON hatası: {e}"))?;
+            let mut results = parse_tavily_search_json(&body);
+            if results.is_empty() {
+                return Err("Tavily bu sorgu için sonuç döndürmedi.".to_string());
+            }
+            results.truncate(limit);
+            return Ok(results);
+        }
+        "wikipedia" => {
+            let mut wiki = search_wikipedia(client, "tr", clean, limit).await;
+            if wiki.is_empty() {
+                wiki = search_wikipedia(client, "en", clean, limit).await;
+            }
+            if wiki.is_empty() {
+                return Err("Wikipedia bu sorgu için sonuç döndürmedi.".to_string());
+            }
+            wiki.truncate(limit);
+            return Ok(wiki);
+        }
+        "duckduckgo" => {
+            let ddg = search_duckduckgo(client, clean, limit).await;
+            if ddg.is_empty() {
+                return Err(
+                    "DuckDuckGo sonuç döndürmedi (bot doğrulaması veya boş yanıt).".to_string(),
+                );
+            }
+            return Ok(ddg);
+        }
+        _ => {
+            if let Some(base) = searx_url.map(str::trim).filter(|s| !s.is_empty()) {
+                return search_web_real(client, clean, limit, offline, Some(base)).await;
+            }
+            let ddg = search_duckduckgo(client, clean, limit).await;
+            if !ddg.is_empty() {
+                return Ok(ddg);
+            }
+            let mut wiki = search_wikipedia(client, "tr", clean, limit).await;
+            if wiki.is_empty() {
+                wiki = search_wikipedia(client, "en", clean, limit).await;
+            }
+            if !wiki.is_empty() {
+                wiki.truncate(limit);
+                return Ok(wiki);
+            }
+            Err(
+                "Arama sonucu alınamadı (DuckDuckGo ve Wikipedia boş döndü; Ayarlar → Temel'den başka motor veya API seçebilirsin)."
+                    .to_string(),
+            )
+        }
+    }
+}
+
 /// Runs a real HTTP web search (SearXNG if configured, else DuckDuckGo HTML with Wikipedia API fallback).
 /// Never fabricates results; returns explicit `Err` when offline or when no provider returns real hits.
 pub async fn search_web_real(

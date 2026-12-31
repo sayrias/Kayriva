@@ -440,15 +440,75 @@ fn view_basic_tab(app: &KayrivaApp) -> Element<'_, Message> {
                 .into(),
         ),
         form_row(
-            "SearXNG URL (isteğe bağlı)",
-            text_input("Boş bırakılırsa DuckDuckGo…", &app.settings.searxng_url)
-                .on_input(Message::SetSearxngUrl)
-                .size(12.5)
-                .width(Length::Fixed(230.0))
-                .padding([6, 10])
-                .style(theme::input_style)
-                .into(),
+            "Web arama motoru",
+            theme::styled_pick_list(
+                vec![
+                    "Otomatik (DDG + Wiki)",
+                    "DuckDuckGo",
+                    "Wikipedia",
+                    "SearXNG",
+                    "Brave Search (API)",
+                    "Tavily (API)",
+                ],
+                Some(match app.settings.web_search_provider.as_str() {
+                    "duckduckgo" => "DuckDuckGo",
+                    "wikipedia" => "Wikipedia",
+                    "searxng" => "SearXNG",
+                    "brave" => "Brave Search (API)",
+                    "tavily" => "Tavily (API)",
+                    _ => "Otomatik (DDG + Wiki)",
+                }),
+                |label| {
+                    let code = match label {
+                        "DuckDuckGo" => "duckduckgo",
+                        "Wikipedia" => "wikipedia",
+                        "SearXNG" => "searxng",
+                        "Brave Search (API)" => "brave",
+                        "Tavily (API)" => "tavily",
+                        _ => "auto",
+                    };
+                    Message::SetWebSearchProvider(code.to_string())
+                },
+            )
+            .width(Length::Fixed(230.0))
+            .into(),
         ),
+        if app.settings.web_search_provider == "searxng" {
+            Element::from(form_row(
+                "SearXNG URL",
+                text_input("https://searx.example.com", &app.settings.searxng_url)
+                    .on_input(Message::SetSearxngUrl)
+                    .size(12.5)
+                    .width(Length::Fixed(230.0))
+                    .padding([6, 10])
+                    .style(theme::input_style)
+                    .into(),
+            ))
+        } else if app.settings.web_search_provider == "brave" {
+            Element::from(form_row(
+                "Brave API env değişkeni",
+                text_input("BRAVE_API_KEY", &app.settings.web_search_api_key_env)
+                    .on_input(Message::SetWebSearchApiKeyEnv)
+                    .size(12.5)
+                    .width(Length::Fixed(230.0))
+                    .padding([6, 10])
+                    .style(theme::input_style)
+                    .into(),
+            ))
+        } else if app.settings.web_search_provider == "tavily" {
+            Element::from(form_row(
+                "Tavily API env değişkeni",
+                text_input("TAVILY_API_KEY", &app.settings.web_search_api_key_env)
+                    .on_input(Message::SetWebSearchApiKeyEnv)
+                    .size(12.5)
+                    .width(Length::Fixed(230.0))
+                    .padding([6, 10])
+                    .style(theme::input_style)
+                    .into(),
+            ))
+        } else {
+            Element::from(space::vertical().height(0.0))
+        },
         form_row(
             "Araştırma sayfa sayısı",
             row![
@@ -550,15 +610,21 @@ fn view_memory_speed_tab(app: &KayrivaApp) -> Element<'_, Message> {
         _ => "16384",
     };
 
-    let replies = vec!["256", "512", "1024", "2048", "4096", "8192"];
+    let replies = vec![
+        "Sınırsız", "256", "512", "1024", "2048", "4096", "8192", "16384", "32768", "65536",
+    ];
     let cur_reply = match app.settings.max_tokens {
+        0 => "Sınırsız",
         256 => "256",
         512 => "512",
         1024 => "1024",
         2048 => "2048",
         4096 => "4096",
         8192 => "8192",
-        _ => "1024",
+        16384 => "16384",
+        32768 => "32768",
+        65536 => "65536",
+        _ => "Sınırsız",
     };
 
     let kvs = vec!["FP16 · uyumluluk", "Q8 · dengeli", "Q4 · en az bellek"];
@@ -818,10 +884,35 @@ fn view_memory_speed_tab(app: &KayrivaApp) -> Element<'_, Message> {
             ),
             form_row(
                 "Yanıt sınırı (token)",
-                theme::styled_pick_list(replies, Some(cur_reply), |s| {
-                    Message::SetMaxTokens(s.parse().unwrap_or(1024))
-                })
-                .width(Length::Fixed(230.0))
+                row![
+                    theme::styled_pick_list(replies, Some(cur_reply), |s| {
+                        let v = if s == "Sınırsız" {
+                            0
+                        } else {
+                            s.parse().unwrap_or(0)
+                        };
+                        Message::SetMaxTokens(v)
+                    })
+                    .width(Length::Fixed(130.0)),
+                    text_input(
+                        "0 = sınırsız",
+                        &if app.settings.max_tokens == 0 {
+                            String::new()
+                        } else {
+                            app.settings.max_tokens.to_string()
+                        },
+                    )
+                    .on_input(|s| {
+                        let v = s.trim().parse::<u32>().unwrap_or(0);
+                        Message::SetMaxTokens(v)
+                    })
+                    .size(12)
+                    .width(Length::Fixed(92.0))
+                    .padding([6, 8])
+                    .style(theme::input_style),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
                 .into(),
             ),
             form_row(

@@ -57,8 +57,9 @@ use kayriva_core::{
     load_extension_catalog, load_usage_report, load_verified_skill_hashes, parse_colab_snippet,
     parse_remote_hardware_status, probe_local_hardware, read_system_memory_gb, read_text_file,
     record_usage_generation, remove_git_worktree, resolve_workspace_path,
-    restore_workspace_checkpoint, run_parallel_subagents, save_checkpoints, search_web_real,
-    send_desktop_notification, should_skip_web_search, start_local_engine, stream_chat,
+    restore_workspace_checkpoint, run_parallel_subagents, save_checkpoints,
+    search_web_with_provider, send_desktop_notification, should_skip_web_search,
+    start_local_engine, stream_chat,
     sync_hf_repo_models,
     workflow_system_instruction, write_text_file, AttachmentKind, CatalogModel, ChatAttachment,
     ChatRecord, ChatRequest, DiffSummary, DownloadPhase, DownloadProgress, DownloadSpec,
@@ -89,6 +90,8 @@ pub struct KayrivaApp {
     pub input: String,
     pub editor_content: text_editor::Content,
     pub streaming: bool,
+    pub stream_abort: Option<iced::task::Handle>,
+    pub last_stopped: bool,
     pub status_line: String,
     pub slash_registry: SlashRegistry,
     pub acceleration: String,
@@ -415,6 +418,8 @@ impl KayrivaApp {
             input: String::new(),
             editor_content: text_editor::Content::new(),
             streaming: false,
+            stream_abort: None,
+            last_stopped: false,
             status_line: String::new(),
             slash_registry,
             acceleration: "hybrid".to_string(),
@@ -580,9 +585,13 @@ impl KayrivaApp {
         &self.local_hardware
     }
 
-    fn spawn_chat_stream(&self, base_url: String, api_key: String, req: ChatRequest) -> Task<Message> {
+    fn spawn_chat_stream(&mut self, base_url: String, api_key: String, req: ChatRequest) -> Task<Message> {
+        if let Some(prev) = self.stream_abort.take() {
+            prev.abort();
+        }
+        self.last_stopped = false;
         let client = self.http.clone();
-        Task::run(
+        let (task, handle) = Task::run(
             iced::stream::channel(
                 64,
                 move |mut output: iced::futures::channel::mpsc::Sender<Message>| async move {
@@ -606,6 +615,9 @@ impl KayrivaApp {
             ),
             |m| m,
         )
+        .abortable();
+        self.stream_abort = Some(handle);
+        task
     }
 
     fn notebook_file_path(&self) -> Option<PathBuf> {
@@ -1063,6 +1075,7 @@ impl KayrivaApp {
         web_context: Option<String>,
     ) -> Task<Message> {
         let mut sys_parts = vec![
+            "Dürüstlük ve dosya güvenliği kuralı: Kullanıcının açık onayı ve gerçekten çalışıp onaylanmış bir araç (tool) sonucu olmadan asla dosya oluşturma, değiştirme veya silme; yapılmamış bir dosya işlemini yapılmış gibi yazma; istenmediği hâlde gereksiz proje/dosya önerileri üretme. Kullanıcının dilinde açık ve doğal yanıt ver.".to_string(),
             "Kullanıcı etkileşimli test, bilgi kartı, çalışma listesi veya kavram haritası isterse uygun JSON kod bloğunu (`kayriva-quiz`, `kayriva-flashcards`, `kayriva-checklist` veya `kayriva-mindmap`) kullanabilirsin. `kayriva-quiz`: {\"title\",\"topic\",\"difficulty\",\"questions\":[{\"question\",\"options\":[...],\"correct_index\":0,\"hint\",\"explanation\"}]}".to_string(),
         ];
         if let Some(wctx) = web_context.filter(|s| !s.trim().is_empty()) {
@@ -1206,7 +1219,7 @@ impl KayrivaApp {
             model,
             messages: api_messages,
             temperature: self.settings.temperature,
-            max_tokens: Some(self.settings.max_tokens),
+            max_tokens: effective_max_tokens(self.settings.max_tokens),
             deep_thinking: self.settings.deep_thinking,
             tools,
         };
@@ -2070,6 +2083,20 @@ impl KayrivaApp {
                 }
                 Task::none()
             }
+            Message::SetWebSearchProvider(val) => {
+                self.settings.web_search_provider = val;
+                if let Some(p) = &self.settings_path {
+                    let _ = self.settings.save_to_file(p);
+                }
+                Task::none()
+            }
+            Message::SetWebSearchApiKeyEnv(val) => {
+                self.settings.web_search_api_key_env = val;
+                if let Some(p) = &self.settings_path {
+                    let _ = self.settings.save_to_file(p);
+                }
+                Task::none()
+            }
             Message::SetSearxngUrl(val) => {
                 self.settings.searxng_url = val;
                 if let Some(p) = &self.settings_path {
@@ -2405,11 +2432,26 @@ impl KayrivaApp {
                     } else {
                         Some(self.settings.searxng_url.clone())
                     };
+                    let prov = self.settings.web_search_provider.clone();
+                    let key_env = if self.settings.web_search_api_key_env.trim().is_empty() {
+                        None
+                    } else {
+                        Some(self.settings.web_search_api_key_env.clone())
+                    };
                     let q = prompt.clone();
                     let page_limit = self.settings.web_research_pages.clamp(1, 5) as usize;
                     return Task::perform(
                         async move {
-                            let res = search_web_real(&client, &q, 6, offline, searx.as_deref()).await;
+                            let res = search_web_with_provider(
+                                &client,
+                                &q,
+                                6,
+                                offline,
+                                &prov,
+                                searx.as_deref(),
+                                key_env.as_deref(),
+                            )
+                            .await;
                             let mut pages = Vec::new();
                             if let Ok(ref hits) = res {
                                 for h in hits.iter().take(page_limit) {
@@ -2603,10 +2645,13 @@ impl KayrivaApp {
                                         "role": "assistant",
                                         "content": last.content,
                                         "reasoning": last.reasoning,
+                                        "activity_elapsed_s": last.activity_elapsed_s,
+                                        "activity_groups": serialize_activity_groups(&last.activity_groups),
                                     }),
                                 );
                             }
                         }
+                        self.stream_abort = None;
                         if self.settings.desktop_notifications {
                             let preview: String = self
                                 .messages
@@ -2625,6 +2670,7 @@ impl KayrivaApp {
                     }
                     Err(err) => {
                         self.streaming = false;
+                        self.stream_abort = None;
                         self.status_line = format!("Akış hatası: {err}");
                         let last = self.ensure_assistant_tail();
                         for g in &mut last.activity_groups {
@@ -2641,6 +2687,80 @@ impl KayrivaApp {
                 Task::none()
             }
 
+            Message::StopStreaming => {
+                if let Some(handle) = self.stream_abort.take() {
+                    handle.abort();
+                }
+                if self.streaming {
+                    self.streaming = false;
+                    self.last_stopped = true;
+                    let elapsed = self
+                        .stream_started_at
+                        .take()
+                        .map(|t| t.elapsed().as_secs_f32())
+                        .unwrap_or(0.0);
+                    if let Some(last) = self.messages.last_mut().filter(|m| m.role == "assistant") {
+                        if elapsed > 0.0 {
+                            last.activity_elapsed_s = elapsed;
+                        }
+                        for g in &mut last.activity_groups {
+                            for it in &mut g.items {
+                                it.done = true;
+                            }
+                        }
+                        let payload = serde_json::json!({
+                            "role": "assistant",
+                            "content": last.content,
+                            "reasoning": last.reasoning,
+                            "activity_elapsed_s": last.activity_elapsed_s,
+                            "activity_groups": serialize_activity_groups(&last.activity_groups),
+                        });
+                        if let Some(chat_id) = &self.active_chat_id {
+                            let _ = self.store.append_message(chat_id, &payload);
+                        }
+                    }
+                    self.status_line = "Yanıt durduruldu.".to_string();
+                }
+                Task::none()
+            }
+            Message::ContinueLastResponse => {
+                if self.streaming {
+                    return Task::none();
+                }
+                let Some((base_url, api_key, model)) = self.resolve_chat_endpoint() else {
+                    self.status_line = "Devam etmek için aktif bir model seçin.".to_string();
+                    return Task::none();
+                };
+                self.last_stopped = false;
+                self.streaming = true;
+                self.stream_started_at = Some(Instant::now());
+                self.status_line = "Yanıt sürdürülüyor…".to_string();
+                let mut api_messages: Vec<serde_json::Value> = vec![serde_json::json!({
+                    "role": "system",
+                    "content": "Kaldığın yerden devam et; önceki metni tekrarlama."
+                })];
+                for m in &self.messages {
+                    if m.role == "user" || m.role == "assistant" {
+                        api_messages.push(serde_json::json!({
+                            "role": m.role,
+                            "content": m.content,
+                        }));
+                    }
+                }
+                api_messages.push(serde_json::json!({
+                    "role": "user",
+                    "content": "Kaldığın yerden devam et."
+                }));
+                let req = ChatRequest {
+                    model,
+                    messages: api_messages,
+                    temperature: self.settings.temperature,
+                    max_tokens: effective_max_tokens(self.settings.max_tokens),
+                    deep_thinking: self.settings.deep_thinking,
+                    tools: None,
+                };
+                self.spawn_chat_stream(base_url, api_key, req)
+            }
             // SidePane
             Message::SelectSideTab(tab) => {
                 self.side_tab = tab;
@@ -4563,7 +4683,7 @@ impl KayrivaApp {
                         model,
                         messages: self.api_history.clone(),
                         temperature: self.settings.temperature,
-                        max_tokens: Some(self.settings.max_tokens),
+                        max_tokens: effective_max_tokens(self.settings.max_tokens),
                         deep_thinking: self.settings.deep_thinking,
                         tools: if self.settings.tools_enabled {
                             Some(builtin_coding_tools_schema())
@@ -4682,7 +4802,7 @@ impl KayrivaApp {
                         model,
                         messages: self.api_history.clone(),
                         temperature: self.settings.temperature,
-                        max_tokens: Some(self.settings.max_tokens),
+                        max_tokens: effective_max_tokens(self.settings.max_tokens),
                         deep_thinking: self.settings.deep_thinking,
                         tools: if self.settings.tools_enabled {
                             Some(builtin_coding_tools_schema())
@@ -4748,7 +4868,7 @@ impl KayrivaApp {
                         model,
                         messages: self.api_history.clone(),
                         temperature: self.settings.temperature,
-                        max_tokens: Some(self.settings.max_tokens),
+                        max_tokens: effective_max_tokens(self.settings.max_tokens),
                         deep_thinking: self.settings.deep_thinking,
                         tools: if self.settings.tools_enabled {
                             Some(builtin_coding_tools_schema())
@@ -5099,9 +5219,24 @@ impl KayrivaApp {
                                 } else {
                                     Some(self.settings.searxng_url.clone())
                                 };
+                                let prov = self.settings.web_search_provider.clone();
+                                let key_env = if self.settings.web_search_api_key_env.trim().is_empty() {
+                                    None
+                                } else {
+                                    Some(self.settings.web_search_api_key_env.clone())
+                                };
                                 return Task::perform(
                                     async move {
-                                        let r = search_web_real(&client, &prompt, 6, offline, searx.as_deref()).await;
+                                        let r = search_web_with_provider(
+                                            &client,
+                                            &prompt,
+                                            6,
+                                            offline,
+                                            &prov,
+                                            searx.as_deref(),
+                                            key_env.as_deref(),
+                                        )
+                                        .await;
                                         let mut pages = Vec::new();
                                         if let Ok(ref hits) = r {
                                             for h in hits.iter().take(2) {
@@ -6896,6 +7031,21 @@ impl KayrivaApp {
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center);
+                    if idx + 1 == self.messages.len() && !self.streaming && self.last_stopped {
+                        actions = actions.push(
+                            button(
+                                row![
+                                    svg_icon("send", "#cbb8f4", 12.0),
+                                    text("Devam et").size(11).color(theme::ACCENT),
+                                ]
+                                .spacing(4)
+                                .align_y(Alignment::Center),
+                            )
+                            .padding([3, 8])
+                            .style(theme::ghost_button_style(true))
+                            .on_press(Message::ContinueLastResponse),
+                        );
+                    }
                     if touched_files {
                         actions = actions.push(
                             button(
@@ -7673,16 +7823,25 @@ impl KayrivaApp {
 
         let composer_text = self.composer_text();
         let ready_to_send = !composer_text.trim().is_empty() && !self.streaming;
-        let send_btn = button(svg_icon(
-            "send",
-            if ready_to_send { "#0d0f13" } else { "#636b7e" },
-            15.0,
-        ))
-        .width(Length::Fixed(32.0))
-        .height(Length::Fixed(32.0))
-        .padding(8)
-        .style(theme::circle_send_button_style(ready_to_send))
-        .on_press(Message::SendPrompt);
+        let send_btn = if self.streaming {
+            button(svg_icon("stop", "#0d0f13", 13.0))
+                .width(Length::Fixed(32.0))
+                .height(Length::Fixed(32.0))
+                .padding(9)
+                .style(theme::circle_send_button_style(true))
+                .on_press(Message::StopStreaming)
+        } else {
+            button(svg_icon(
+                "send",
+                if ready_to_send { "#0d0f13" } else { "#636b7e" },
+                15.0,
+            ))
+            .width(Length::Fixed(32.0))
+            .height(Length::Fixed(32.0))
+            .padding(8)
+            .style(theme::circle_send_button_style(ready_to_send))
+            .on_press(Message::SendPrompt)
+        };
 
         let model_trigger_label = if let Some(srv) =
             self.active_remote_entry().filter(|_| self.settings.remote_enabled)
@@ -8038,13 +8197,13 @@ impl KayrivaApp {
             button(
                 row![
                     svg_icon("file", "#cbb8f4", 13.5),
-                    text(t(lang, "Ek dosya / Görsel")).size(12).font(theme::FONT_UI_MEDIUM),
+                    text(t(lang, "Ek dosya")).size(12).font(theme::FONT_UI_MEDIUM),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
             )
             .width(Length::Fill)
-            .padding([7, 10])
+            .padding([8, 10])
             .style(theme::secondary_button_style)
             .on_press(Message::ToggleAddAttachment),
             button(
@@ -8056,19 +8215,19 @@ impl KayrivaApp {
                 .align_y(Alignment::Center),
             )
             .width(Length::Fill)
-            .padding([7, 10])
+            .padding([8, 10])
             .style(theme::secondary_button_style)
             .on_press(Message::SelectSideTab(SideTab::Files)),
             button(
                 row![
                     svg_icon("plus", "#cbb8f4", 13.5),
-                    text(t(lang, "Şablon kaydet")).size(12).font(theme::FONT_UI_MEDIUM),
+                    text(t(lang, "Şablon")).size(12).font(theme::FONT_UI_MEDIUM),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
             )
             .width(Length::Fill)
-            .padding([7, 10])
+            .padding([8, 10])
             .style(theme::secondary_button_style)
             .on_press(Message::SaveComposerAsPromptTemplate),
         ]
@@ -8119,7 +8278,7 @@ impl KayrivaApp {
 
         let card = container(card_col)
             .padding(12)
-            .width(Length::Fixed(352.0))
+            .width(Length::Fixed(396.0))
             .style(theme::overview_card_style);
 
         container(row![card, space::horizontal()])
@@ -8517,6 +8676,126 @@ fn short_model_basename(raw: &str) -> &str {
     raw.rsplit(['/', '\\']).next().unwrap_or(raw)
 }
 
+fn effective_max_tokens(raw: u32) -> Option<u32> {
+    if raw == 0 {
+        None
+    } else {
+        Some(raw)
+    }
+}
+
+fn activity_kind_to_str(k: ActivityKind) -> &'static str {
+    match k {
+        ActivityKind::FileRead => "file_read",
+        ActivityKind::FileEdit => "file_edit",
+        ActivityKind::FileCreate => "file_create",
+        ActivityKind::Command => "command",
+        ActivityKind::Thinking => "thinking",
+        ActivityKind::Tool => "tool",
+        ActivityKind::Web => "web",
+        ActivityKind::Info => "info",
+    }
+}
+
+fn activity_kind_from_str(s: &str) -> ActivityKind {
+    match s {
+        "file_read" => ActivityKind::FileRead,
+        "file_edit" => ActivityKind::FileEdit,
+        "file_create" => ActivityKind::FileCreate,
+        "command" => ActivityKind::Command,
+        "thinking" => ActivityKind::Thinking,
+        "web" => ActivityKind::Web,
+        "info" => ActivityKind::Info,
+        _ => ActivityKind::Tool,
+    }
+}
+
+fn serialize_activity_groups(groups: &[ActivityGroup]) -> serde_json::Value {
+    let arr: Vec<serde_json::Value> = groups
+        .iter()
+        .map(|g| {
+            let items: Vec<serde_json::Value> = g
+                .items
+                .iter()
+                .map(|it| {
+                    serde_json::json!({
+                        "kind": activity_kind_to_str(it.kind),
+                        "label": it.label,
+                        "target": it.target,
+                        "line_range": it.line_range,
+                        "added": it.added,
+                        "removed": it.removed,
+                        "detail": it.detail,
+                        "done": true,
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "title": g.title,
+                "items": items,
+            })
+        })
+        .collect();
+    serde_json::Value::Array(arr)
+}
+
+fn deserialize_activity_groups(val: &serde_json::Value) -> Vec<ActivityGroup> {
+    let Some(arr) = val.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|g| {
+            let title = g.get("title")?.as_str()?.to_string();
+            let items = g
+                .get("items")
+                .and_then(|x| x.as_array())
+                .map(|list| {
+                    list.iter()
+                        .map(|it| ActivityEntry {
+                            kind: it
+                                .get("kind")
+                                .and_then(|x| x.as_str())
+                                .map(activity_kind_from_str)
+                                .unwrap_or(ActivityKind::Tool),
+                            label: it
+                                .get("label")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("Adım")
+                                .to_string(),
+                            target: it
+                                .get("target")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            line_range: it
+                                .get("line_range")
+                                .and_then(|x| x.as_str())
+                                .map(|s| s.to_string()),
+                            added: it.get("added").and_then(|x| x.as_u64()).map(|n| n as usize),
+                            removed: it
+                                .get("removed")
+                                .and_then(|x| x.as_u64())
+                                .map(|n| n as usize),
+                            detail: it
+                                .get("detail")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            expanded: false,
+                            done: true,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(ActivityGroup {
+                title,
+                expanded: false,
+                items,
+            })
+        })
+        .collect()
+}
+
 fn load_ui_messages(store: &HistoryStore, chat_id: &str) -> Vec<UiMessage> {
     store
         .messages(chat_id)
@@ -8536,7 +8815,17 @@ fn load_ui_messages(store: &HistoryStore, chat_id: &str) -> Vec<UiMessage> {
                 Some(UiMessage::user(content))
             } else if role == "assistant" {
                 let mut msg = UiMessage::assistant(content, reasoning);
-                if let Some(arr) = v.get("activities").and_then(|a| a.as_array()) {
+                if let Some(el) = v.get("activity_elapsed_s").and_then(|x| x.as_f64()) {
+                    msg.activity_elapsed_s = el as f32;
+                }
+                if let Some(groups_val) = v.get("activity_groups") {
+                    let restored = deserialize_activity_groups(groups_val);
+                    if !restored.is_empty() {
+                        msg.activity_groups = restored;
+                    }
+                }
+                if msg.activity_groups.is_empty() {
+                    if let Some(arr) = v.get("activities").and_then(|a| a.as_array()) {
                     let mut items = Vec::new();
                     for ev in arr {
                         let label = ev
@@ -8579,6 +8868,7 @@ fn load_ui_messages(store: &HistoryStore, chat_id: &str) -> Vec<UiMessage> {
                             items,
                         });
                     }
+                }
                 }
                 Some(msg)
             } else {
@@ -10245,6 +10535,48 @@ mod tests {
         assert_eq!(
             resolve_writable_models_dir(None, Some(&data_dir)),
             Some(data_dir.join("models"))
+        );
+    }
+
+    #[test]
+    fn activity_groups_persist_and_reload_and_frame_has_no_outer_border() {
+        let store = HistoryStore::open_in_memory().expect("in-memory store");
+        let cid = store.create_chat("Log test", None).expect("chat");
+        let groups = vec![ActivityGroup {
+            title: "Web araması · 1 sonuç".to_string(),
+            expanded: false,
+            items: vec![ActivityEntry {
+                kind: ActivityKind::Web,
+                label: "Arama yapıldı".to_string(),
+                target: "rust".to_string(),
+                line_range: Some("1 kaynak".to_string()),
+                added: None,
+                removed: None,
+                detail: "https://www.rust-lang.org/".to_string(),
+                expanded: false,
+                done: true,
+            }],
+        }];
+        let payload = serde_json::json!({
+            "role": "assistant",
+            "content": "Yanıt",
+            "reasoning": "Düşünce",
+            "activity_elapsed_s": 2.4,
+            "activity_groups": serialize_activity_groups(&groups),
+        });
+        store.append_message(&cid, &payload).expect("append");
+        let loaded = load_ui_messages(&store, &cid);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].activity_groups.len(), 1);
+        assert_eq!(loaded[0].activity_groups[0].title, "Web araması · 1 sonuç");
+        assert_eq!(loaded[0].activity_groups[0].items.len(), 1);
+        assert!(loaded[0].activity_groups[0].items[0].done);
+        assert_eq!(loaded[0].activity_groups[0].items[0].kind, ActivityKind::Web);
+        assert_eq!(effective_max_tokens(0), None);
+        assert_eq!(effective_max_tokens(2048), Some(2048));
+        assert_eq!(
+            theme::window_frame_style(&iced::Theme::Dark).border.width,
+            0.0
         );
     }
 }
