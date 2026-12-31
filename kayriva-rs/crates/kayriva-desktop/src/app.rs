@@ -56,7 +56,7 @@ use kayriva_core::{
     iso_cutoff_days_ago, kill_tracked_pid_file, load_catalog, load_chat_attachment, load_checkpoints,
     load_extension_catalog, load_usage_report, load_verified_skill_hashes, parse_colab_snippet,
     parse_remote_hardware_status, probe_local_hardware, read_system_memory_gb, read_text_file,
-    record_usage_generation, remove_git_worktree, resolve_workspace_path,
+    record_usage_generation, refine_search_query, remove_git_worktree, resolve_workspace_path,
     restore_workspace_checkpoint, resolve_contextual_search_query, resolve_page_fetch_limit,
     run_parallel_subagents, save_checkpoints,
     search_web_with_provider, send_desktop_notification, should_skip_web_search,
@@ -2452,12 +2452,30 @@ impl KayrivaApp {
                         .skip(1)
                         .find(|m| m.role == "assistant")
                         .map(|m| m.content.as_str());
-                    let search_query = resolve_contextual_search_query(&prompt, prev_assistant);
+                    let contextual = resolve_contextual_search_query(&prompt, prev_assistant);
+                    let search_query = refine_search_query(&contextual);
                     let q = prompt.clone();
                     let setting_pages = self.settings.web_research_pages;
+                    if search_query != prompt.trim() {
+                        if let Some(last) = self.messages.last_mut().filter(|m| m.role == "assistant") {
+                            if let Some(g) = last.activity_groups.first_mut() {
+                                g.items.push(ActivityEntry {
+                                    kind: ActivityKind::Thinking,
+                                    label: "Sorgu optimize edildi".to_string(),
+                                    target: format!("\"{search_query}\""),
+                                    line_range: None,
+                                    added: None,
+                                    removed: None,
+                                    detail: format!("Ham girdi: {}\nArama sorgusu: {}", prompt.trim(), search_query),
+                                    expanded: false,
+                                    done: true,
+                                });
+                            }
+                        }
+                    }
                     return Task::perform(
                         async move {
-                            let res = search_web_with_provider(
+                            let mut res = search_web_with_provider(
                                 &client,
                                 &search_query,
                                 10,
@@ -2467,6 +2485,23 @@ impl KayrivaApp {
                                 key_env.as_deref(),
                             )
                             .await;
+                            if res.is_err() {
+                                let short_words: Vec<&str> =
+                                    search_query.split_whitespace().take(3).collect();
+                                if short_words.len() >= 2 && search_query.split_whitespace().count() > 3 {
+                                    let shorter = short_words.join(" ");
+                                    res = search_web_with_provider(
+                                        &client,
+                                        &shorter,
+                                        10,
+                                        offline,
+                                        &prov,
+                                        searx.as_deref(),
+                                        key_env.as_deref(),
+                                    )
+                                    .await;
+                                }
+                            }
                             let mut pages = Vec::new();
                             if let Ok(ref hits) = res {
                                 let page_limit = resolve_page_fetch_limit(setting_pages, hits.len());
@@ -6934,17 +6969,23 @@ impl KayrivaApp {
                                 } else {
                                     "chevron-right"
                                 };
+                                let thinking_label = if msg.activity_elapsed_s >= 1.0 {
+                                    format!(
+                                        "{:.0} saniye düşünüldü · {} karakter",
+                                        msg.activity_elapsed_s,
+                                        msg.reasoning.chars().count()
+                                    )
+                                } else {
+                                    format!("Düşünme · {} karakter", msg.reasoning.chars().count())
+                                };
                                 nested = nested.push(
                                     button(
                                         row![
                                             svg_icon("thinking", "#b8a6f2", 13.0),
-                                            text(format!(
-                                                "Düşünme süreci · {} karakter",
-                                                msg.reasoning.chars().count()
-                                            ))
-                                            .size(12)
-                                            .font(theme::FONT_UI_MEDIUM)
-                                            .color(theme::ACCENT),
+                                            text(thinking_label)
+                                                .size(12)
+                                                .font(theme::FONT_UI_MEDIUM)
+                                                .color(theme::ACCENT),
                                             svg_icon(arrow, "#b8a6f2", 11.0),
                                         ]
                                         .spacing(5)

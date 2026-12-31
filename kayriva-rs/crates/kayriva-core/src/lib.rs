@@ -59,17 +59,17 @@ pub use study::{
 };
 pub use tasks::{send_desktop_notification, TaskKind, TaskRegistry, TaskSnapshot, TaskState};
 pub use updater::{
-    apply_downloaded_update, check_github_update, classify_update_package,
-    download_verified_update, parse_semver, parse_sha256sums_for, select_platform_asset,
-    validate_repo_slug, SemVer, UpdateApplyMode, UpdateAsset, UpdateCheckOutcome,
-    UpdateReleaseInfo, DEFAULT_UPDATE_REPO,
+    apply_downloaded_update, build_windows_silent_installer_script, check_github_update,
+    classify_update_package, download_verified_update, parse_semver, parse_sha256sums_for,
+    select_platform_asset, validate_repo_slug, SemVer, UpdateApplyMode, UpdateAsset,
+    UpdateCheckOutcome, UpdateReleaseInfo, DEFAULT_UPDATE_REPO,
 };
 pub use web_search::{
     allow_page_fetch, extract_readable_html_text, fetch_page_text, format_web_context,
     is_public_web_url, parse_brave_search_json, parse_duckduckgo_html, parse_tavily_search_json,
-    parse_wikipedia_search_json, resolve_contextual_search_query, resolve_page_fetch_limit,
-    search_provider_needs_key, search_web_real, search_web_with_provider, should_skip_web_search,
-    WebSearchResult,
+    parse_wikipedia_search_json, refine_search_query, resolve_contextual_search_query,
+    resolve_page_fetch_limit, search_provider_needs_key, search_web_real,
+    search_web_with_provider, should_skip_web_search, WebSearchResult,
 };
 pub use workspace::{
     builtin_coding_tools_schema, capture_workspace_checkpoint, create_git_worktree, edit_text_file,
@@ -1589,5 +1589,25 @@ Başarılar!"#;
         assert_eq!(resolve_contextual_search_query("4)", Some(prev)), "31 Mart Vakası");
         assert_eq!(resolve_contextual_search_query("seçenek 1", Some(prev)), "31 (Sayı)");
         assert_eq!(resolve_contextual_search_query("Rust async", Some(prev)), "Rust async");
+    }
+
+    #[test]
+    fn refine_query_strips_filler_and_silent_updater_uses_nsis_s_flag() {
+        assert_eq!(
+            refine_search_query("bana 3d print uçak modeli bul lütfen"),
+            "3d print uçak modeli"
+        );
+        assert_eq!(
+            refine_search_query("please tell me about Rust async"),
+            "Rust async"
+        );
+        let script = build_windows_silent_installer_script(
+            r"C:\updates\Kayriva-Setup.exe",
+            r"C:\Apps\Kayriva.exe",
+            4242,
+        );
+        assert!(script.contains("/S"));
+        assert!(script.contains("4242"));
+        assert!(script.contains(r#"start "" "C:\Apps\Kayriva.exe""#));
     }
 }

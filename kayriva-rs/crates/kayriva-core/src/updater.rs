@@ -462,6 +462,27 @@ pub fn classify_update_package(path: &Path) -> UpdateApplyMode {
     }
 }
 
+/// Builds a hidden Windows batch script that waits for `pid` to exit, runs NSIS `/S` silently,
+/// and relaunches the installed application automatically without clicking through a wizard.
+pub fn build_windows_silent_installer_script(
+    installer_path: &str,
+    target_exe: &str,
+    pid: u32,
+) -> String {
+    format!(
+        "@echo off\r\n\
+         :waitloop\r\n\
+         tasklist /FI \"PID eq {pid}\" 2>NUL | find \"{pid}\" >NUL\r\n\
+         if not errorlevel 1 (\r\n\
+           timeout /t 1 /nobreak >NUL\r\n\
+           goto waitloop\r\n\
+         )\r\n\
+         start /wait \"\" \"{installer_path}\" /S\r\n\
+         start \"\" \"{target_exe}\"\r\n\
+         del \"%~f0\" >NUL 2>&1\r\n"
+    )
+}
+
 /// Launches the verified update installer or schedules an in-place swap & restart.
 /// Returns `Ok(true)` when the caller should exit so the update can finish replacing the binary.
 pub fn apply_downloaded_update(package_path: &Path) -> Result<bool, String> {
@@ -472,10 +493,21 @@ pub fn apply_downloaded_update(package_path: &Path) -> Result<bool, String> {
         UpdateApplyMode::WindowsInstaller => {
             #[cfg(target_os = "windows")]
             {
-                let mut cmd = std::process::Command::new(package_path);
+                let target_exe = std::env::current_exe()
+                    .map_err(|e| format!("Mevcut uygulama yolu alınamadı: {e}"))?;
+                let helper = std::env::temp_dir().join("kayriva_silent_install.cmd");
+                let script = build_windows_silent_installer_script(
+                    &package_path.to_string_lossy(),
+                    &target_exe.to_string_lossy(),
+                    std::process::id(),
+                );
+                std::fs::write(&helper, script)
+                    .map_err(|e| format!("Kurulum betiği yazılamadı: {e}"))?;
+                let mut cmd = std::process::Command::new("cmd");
                 crate::process_util::suppress_console(&mut cmd);
-                cmd.spawn()
-                    .map_err(|e| format!("Kurulum başlatılamadı: {e}"))?;
+                cmd.args(["/C", &helper.to_string_lossy()])
+                    .spawn()
+                    .map_err(|e| format!("Sessiz kurulum başlatılamadı: {e}"))?;
                 return Ok(true);
             }
             #[cfg(not(target_os = "windows"))]

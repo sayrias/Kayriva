@@ -303,6 +303,33 @@ async fn search_wikipedia(
     parse_wikipedia_search_json(lang, &val)
 }
 
+/// Strips conversational Turkish/English filler words so search engines receive focused keywords.
+pub fn refine_search_query(raw: &str) -> String {
+    const FILLER: &[&str] = &[
+        "bana", "lütfen", "lutfen", "bul", "bulur", "musun", "misin", "mısın", "ver",
+        "ara", "araştır", "arastir", "anlat", "nedir", "hakkında", "hakkinda", "için",
+        "icin", "ama", "veya", "ile", "bir", "bi", "şu", "su", "bu", "şey", "sey",
+        "olarak", "gibi", "daha", "çok", "cok", "nasıl", "nasil", "neden", "niye",
+        "please", "find", "me", "give", "show", "tell", "about", "what", "is", "are",
+        "the", "for", "and", "can", "you", "want", "need", "search",
+    ];
+    let cleaned: Vec<String> = raw
+        .split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '+')
+                .to_string()
+        })
+        .filter(|w| !w.is_empty())
+        .filter(|w| !FILLER.contains(&w.to_lowercase().as_str()))
+        .take(8)
+        .collect();
+    if cleaned.is_empty() {
+        raw.trim().to_string()
+    } else {
+        cleaned.join(" ")
+    }
+}
+
 /// Resolves a short numbered reply (e.g. `"4"`, `"4."`, `"4)"`, `"4. seçenek"`) against the
 /// previous assistant message's numbered list so web search uses the actual chosen topic.
 pub fn resolve_contextual_search_query(user_query: &str, prev_assistant: Option<&str>) -> String {
