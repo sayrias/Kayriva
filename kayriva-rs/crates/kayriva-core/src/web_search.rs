@@ -303,6 +303,82 @@ async fn search_wikipedia(
     parse_wikipedia_search_json(lang, &val)
 }
 
+/// Resolves a short numbered reply (e.g. `"4"`, `"4."`, `"4)"`, `"4. seçenek"`) against the
+/// previous assistant message's numbered list so web search uses the actual chosen topic.
+pub fn resolve_contextual_search_query(user_query: &str, prev_assistant: Option<&str>) -> String {
+    let trimmed = user_query.trim();
+    if let Some(prev) = prev_assistant {
+        let lower = trimmed.to_lowercase();
+        let cleaned = lower
+            .trim_start_matches("seçenek")
+            .trim_start_matches("secenek")
+            .trim_end_matches("seçenek")
+            .trim_end_matches("secenek")
+            .trim_end_matches("numara")
+            .trim_end_matches("madde")
+            .trim_end_matches(['.', ')', ':', ' '])
+            .trim();
+        if let Ok(num) = cleaned.parse::<usize>() {
+            if (1..=20).contains(&num) {
+                let prefix_dot = format!("{num}.");
+                let prefix_paren = format!("{num})");
+                for line in prev.lines() {
+                    let l = line.trim();
+                    let rest = l
+                        .strip_prefix(&prefix_dot)
+                        .or_else(|| l.strip_prefix(&prefix_paren));
+                    if let Some(body) = rest {
+                        let plain = body
+                            .replace("**", "")
+                            .replace('`', "")
+                            .replace('*', "")
+                            .trim()
+                            .to_string();
+                        if !plain.is_empty() {
+                            let title = plain
+                                .split(':')
+                                .next()
+                                .unwrap_or(&plain)
+                                .split(" — ")
+                                .next()
+                                .unwrap_or(&plain)
+                                .split(" - ")
+                                .next()
+                                .unwrap_or(&plain)
+                                .trim();
+                            let words: Vec<&str> = title.split_whitespace().take(10).collect();
+                            if !words.is_empty() {
+                                return words.join(" ");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+/// In-app sliding-window rate limiter for web page fetches (max 10 pages per 30 seconds).
+pub fn allow_page_fetch(timestamps: &mut Vec<std::time::Instant>, now: std::time::Instant) -> bool {
+    let window = std::time::Duration::from_secs(30);
+    timestamps.retain(|t| now.saturating_duration_since(*t) < window);
+    if timestamps.len() >= 10 {
+        return false;
+    }
+    timestamps.push(now);
+    true
+}
+
+/// Resolves how many pages to fetch for a web search query (`0` = smart auto, capped at 10).
+pub fn resolve_page_fetch_limit(setting: u32, hit_count: usize) -> usize {
+    if setting == 0 {
+        hit_count.min(10)
+    } else {
+        (setting as usize).clamp(1, 10).min(hit_count)
+    }
+}
+
 /// Returns `true` when the selected web search provider requires an API key env var.
 pub fn search_provider_needs_key(provider: &str) -> bool {
     matches!(provider.trim().to_ascii_lowercase().as_str(), "brave" | "tavily")

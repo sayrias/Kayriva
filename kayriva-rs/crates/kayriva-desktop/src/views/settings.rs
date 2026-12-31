@@ -512,12 +512,16 @@ fn view_basic_tab(app: &KayrivaApp) -> Element<'_, Message> {
         form_row(
             "Araştırma sayfa sayısı",
             row![
-                slider(1.0..=5.0, app.settings.web_research_pages.clamp(1, 5) as f32, |v| {
+                slider(0.0..=10.0, app.settings.web_research_pages.min(10) as f32, |v| {
                     Message::SetWebResearchPages(v.round() as u32)
                 })
                 .width(Length::Fixed(185.0))
                 .style(theme::slider_style),
-                slider_readout(format!("{}", app.settings.web_research_pages.clamp(1, 5))),
+                slider_readout(if app.settings.web_research_pages == 0 {
+                    "Otomatik (10/30sn)".to_string()
+                } else {
+                    format!("{} sayfa", app.settings.web_research_pages.min(10))
+                }),
             ]
             .spacing(10)
             .align_y(Alignment::Center)

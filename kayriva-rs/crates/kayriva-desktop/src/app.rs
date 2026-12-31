@@ -44,7 +44,7 @@ const EMBEDDED_SKILLS_CATALOG: &str = include_str!("../../../../extensions/skill
 const EMBEDDED_COLAB_NOTEBOOK: &str =
     include_str!("../../../../colab/Kayriva_Remote_GPU_Server.ipynb");
 use kayriva_core::{
-    apply_downloaded_update, auto_section_from_reply, build_checklist_prompt, build_flashcards_prompt,
+    allow_page_fetch, apply_downloaded_update, auto_section_from_reply, build_checklist_prompt, build_flashcards_prompt,
     build_mindmap_prompt, build_quiz_prompt, builtin_coding_tools_schema,
     capture_workspace_checkpoint, check_github_update, create_git_worktree,
     discover_local_mcp_configs, discover_local_skills, download_parallel,
@@ -57,7 +57,8 @@ use kayriva_core::{
     load_extension_catalog, load_usage_report, load_verified_skill_hashes, parse_colab_snippet,
     parse_remote_hardware_status, probe_local_hardware, read_system_memory_gb, read_text_file,
     record_usage_generation, remove_git_worktree, resolve_workspace_path,
-    restore_workspace_checkpoint, run_parallel_subagents, save_checkpoints,
+    restore_workspace_checkpoint, resolve_contextual_search_query, resolve_page_fetch_limit,
+    run_parallel_subagents, save_checkpoints,
     search_web_with_provider, send_desktop_notification, should_skip_web_search,
     start_local_engine, stream_chat,
     sync_hf_repo_models,
@@ -914,7 +915,8 @@ impl KayrivaApp {
             .messages
             .iter()
             .any(|m| m.quiz.as_ref().is_some_and(|q| q.timer_running))
-            || self.focus_running;
+            || self.focus_running
+            || self.streaming;
         let mut subs = vec![keys];
         if animating {
             subs.push(
@@ -2105,7 +2107,7 @@ impl KayrivaApp {
                 Task::none()
             }
             Message::SetWebResearchPages(n) => {
-                self.settings.web_research_pages = n.clamp(1, 5);
+                self.settings.web_research_pages = n.min(10);
                 if let Some(p) = &self.settings_path {
                     let _ = self.settings.save_to_file(p);
                 }
@@ -2167,7 +2169,12 @@ impl KayrivaApp {
                         let mut ctx = format_web_context(&prompt, &results);
                         if let Some(last) = self.messages.last_mut().filter(|m| m.role == "assistant") {
                             if let Some(group) = last.activity_groups.first_mut() {
-                                group.title = format!("Web araması ({} kaynak)", results.len());
+                                let ok_pages = pages.iter().filter(|(_, r)| r.is_ok()).count();
+                                group.title = if ok_pages > 0 {
+                                    format!("Web araması ({} sonuç, {} sayfa okundu)", results.len(), ok_pages)
+                                } else {
+                                    format!("Web araması ({} sonuç)", results.len())
+                                };
                                 group.items.clear();
                                 for r in &results {
                                     group.items.push(ActivityEntry {
@@ -2438,14 +2445,22 @@ impl KayrivaApp {
                     } else {
                         Some(self.settings.web_search_api_key_env.clone())
                     };
+                    let prev_assistant = self
+                        .messages
+                        .iter()
+                        .rev()
+                        .skip(1)
+                        .find(|m| m.role == "assistant")
+                        .map(|m| m.content.as_str());
+                    let search_query = resolve_contextual_search_query(&prompt, prev_assistant);
                     let q = prompt.clone();
-                    let page_limit = self.settings.web_research_pages.clamp(1, 5) as usize;
+                    let setting_pages = self.settings.web_research_pages;
                     return Task::perform(
                         async move {
                             let res = search_web_with_provider(
                                 &client,
-                                &q,
-                                6,
+                                &search_query,
+                                10,
                                 offline,
                                 &prov,
                                 searx.as_deref(),
@@ -2454,7 +2469,12 @@ impl KayrivaApp {
                             .await;
                             let mut pages = Vec::new();
                             if let Ok(ref hits) = res {
+                                let page_limit = resolve_page_fetch_limit(setting_pages, hits.len());
+                                let mut fetched_at = Vec::new();
                                 for h in hits.iter().take(page_limit) {
+                                    if !allow_page_fetch(&mut fetched_at, std::time::Instant::now()) {
+                                        break;
+                                    }
                                     let excerpt = fetch_page_text(&client, &h.url, 2_500).await;
                                     pages.push((h.url.clone(), excerpt));
                                 }
@@ -2476,23 +2496,45 @@ impl KayrivaApp {
                 match result {
                     Ok(SseEvent::Reasoning(chunk)) => {
                         let last = self.ensure_assistant_tail();
+                        let was_empty = last.reasoning.is_empty();
                         for g in &mut last.activity_groups {
-                            if g.title.starts_with("Yerel motor başlatılıyor")
-                                || g.title.starts_with("Model hazırlanıyor")
-                            {
+                            if g.title.starts_with("Yerel motor başlatılıyor") {
+                                g.title = g.title.replacen("Yerel motor başlatılıyor", "Yerel motor hazır", 1);
+                                g.expanded = false;
+                                for it in &mut g.items {
+                                    it.done = true;
+                                }
+                            } else if g.title.starts_with("Model hazırlanıyor") {
+                                g.title = g.title.replacen("Model hazırlanıyor", "Model hazır", 1);
+                                g.expanded = false;
                                 for it in &mut g.items {
                                     it.done = true;
                                 }
                             }
                         }
                         last.reasoning.push_str(&chunk);
+                        if was_empty && !last.reasoning.trim().is_empty() {
+                            last.activity_root_expanded = true;
+                            last.reasoning_expanded = true;
+                        }
                     }
                     Ok(SseEvent::Content(chunk)) => {
                         let last = self.ensure_assistant_tail();
-                        last.activity_groups.retain(|g| {
-                            !g.title.starts_with("Model hazırlanıyor")
-                                && !g.title.starts_with("Yerel motor başlatılıyor")
-                        });
+                        for g in &mut last.activity_groups {
+                            if g.title.starts_with("Yerel motor başlatılıyor") {
+                                g.title = g.title.replacen("Yerel motor başlatılıyor", "Yerel motor hazır", 1);
+                                g.expanded = false;
+                                for it in &mut g.items {
+                                    it.done = true;
+                                }
+                            } else if g.title.starts_with("Model hazırlanıyor") {
+                                g.title = g.title.replacen("Model hazırlanıyor", "Model hazır", 1);
+                                g.expanded = false;
+                                for it in &mut g.items {
+                                    it.done = true;
+                                }
+                            }
+                        }
                         last.content.push_str(&chunk);
                         last.reparse();
                     }
@@ -6668,7 +6710,15 @@ impl KayrivaApp {
                             .filter(|i| i.done)
                             .count();
                         let summary_label = if self.streaming && idx + 1 == self.messages.len() {
-                            "Çalışıyor…".to_string()
+                            let secs = self
+                                .stream_started_at
+                                .map(|t| t.elapsed().as_secs())
+                                .unwrap_or(0);
+                            if secs > 0 {
+                                format!("Çalışıyor… · {secs} sn")
+                            } else {
+                                "Çalışıyor…".to_string()
+                            }
                         } else if msg.activity_elapsed_s >= 1.0 {
                             format!("{:.0} sn çalışıldı", msg.activity_elapsed_s)
                         } else if total_steps > 0 {

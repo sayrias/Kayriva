@@ -65,10 +65,11 @@ pub use updater::{
     UpdateReleaseInfo, DEFAULT_UPDATE_REPO,
 };
 pub use web_search::{
-    extract_readable_html_text, fetch_page_text, format_web_context, is_public_web_url,
-    parse_brave_search_json, parse_duckduckgo_html, parse_tavily_search_json,
-    parse_wikipedia_search_json, search_provider_needs_key, search_web_real,
-    search_web_with_provider, should_skip_web_search, WebSearchResult,
+    allow_page_fetch, extract_readable_html_text, fetch_page_text, format_web_context,
+    is_public_web_url, parse_brave_search_json, parse_duckduckgo_html, parse_tavily_search_json,
+    parse_wikipedia_search_json, resolve_contextual_search_query, resolve_page_fetch_limit,
+    search_provider_needs_key, search_web_real, search_web_with_provider, should_skip_web_search,
+    WebSearchResult,
 };
 pub use workspace::{
     builtin_coding_tools_schema, capture_workspace_checkpoint, create_git_worktree, edit_text_file,
@@ -1561,5 +1562,32 @@ Başarılar!"#;
             classify_update_package(Path::new("kayriva_2.0.0~beta.3_amd64.deb")),
             UpdateApplyMode::ManualPackage
         );
+    }
+
+    #[test]
+    fn page_fetch_rate_limiter_enforces_10_per_30s_and_auto_limit() {
+        assert_eq!(resolve_page_fetch_limit(0, 15), 10);
+        assert_eq!(resolve_page_fetch_limit(0, 4), 4);
+        assert_eq!(resolve_page_fetch_limit(2, 6), 2);
+        let base = std::time::Instant::now();
+        let mut ts = Vec::new();
+        for i in 0..10 {
+            assert!(allow_page_fetch(&mut ts, base + std::time::Duration::from_millis(i)));
+        }
+        assert!(!allow_page_fetch(&mut ts, base + std::time::Duration::from_secs(5)));
+        assert!(allow_page_fetch(&mut ts, base + std::time::Duration::from_secs(31)));
+    }
+
+    #[test]
+    fn contextual_search_resolves_numbered_option_from_previous_reply() {
+        let prev = "Hangisini inceleyelim?\n\
+                    1. **31 (Sayı)**: Matematiksel özellikleri\n\
+                    2. **31 (Tarih)**: Miladi takvim\n\
+                    3. **31 (Takvimler)**: Farklı takvimler\n\
+                    4. **31 Mart Vakası**: Osmanlı tarihindeki olaylar.\n";
+        assert_eq!(resolve_contextual_search_query("4.", Some(prev)), "31 Mart Vakası");
+        assert_eq!(resolve_contextual_search_query("4)", Some(prev)), "31 Mart Vakası");
+        assert_eq!(resolve_contextual_search_query("seçenek 1", Some(prev)), "31 (Sayı)");
+        assert_eq!(resolve_contextual_search_query("Rust async", Some(prev)), "Rust async");
     }
 }
