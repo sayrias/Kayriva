@@ -568,7 +568,11 @@ impl KayrivaApp {
             env_remote_url: String::new(),
             env_remote_key: String::new(),
             env_remote_model: String::new(),
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder()
+                .user_agent("Kayriva/2.0")
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .build()
+                .unwrap_or_default(),
         }
     }
 
@@ -5672,15 +5676,15 @@ impl KayrivaApp {
                     self.local_download = Some(ActiveLocalDownload {
                         model_id: mid.clone(),
                         name: name.clone(),
-                        phase_label: "İndiriliyor…".to_string(),
+                        phase_label: "Bağlanılıyor…".to_string(),
                         done_bytes: 0,
                         total_bytes: total_all,
                         part_index: 1,
                         part_count,
                         speed_mb_s: 0.0,
                     });
-                    self.remote_status_note = format!("{name} → Bu bilgisayar indiriliyor…");
-                    self.status_line = self.remote_status_note.clone();
+                    self.remote_status_note.clear();
+                    self.status_line = format!("{name} indiriliyor…");
                     let (task, handle) = Task::run(
                         iced::stream::channel(
                             32,
@@ -5688,6 +5692,7 @@ impl KayrivaApp {
                                 use iced::futures::SinkExt;
                                 let started = std::time::Instant::now();
                                 let mut completed_bytes: u64 = 0;
+                                let mut emitted_nonzero = false;
                                 for (idx, spec) in specs.into_iter().enumerate() {
                                     let part_size = spec.expected_size;
                                     let (tx, mut rx) = tokio::sync::watch::channel(DownloadProgress {
@@ -5703,30 +5708,37 @@ impl KayrivaApp {
                                         tokio::select! {
                                             r = &mut dl_fut => break r,
                                             changed = rx.changed() => {
-                                                if changed.is_ok() && last_emit.elapsed() >= std::time::Duration::from_millis(250) {
-                                                    last_emit = std::time::Instant::now();
+                                                if changed.is_ok() {
                                                     let snap = rx.borrow().clone();
                                                     let cur_bytes = completed_bytes.saturating_add(match snap.phase {
                                                         DownloadPhase::Verifying => snap.verify_bytes,
                                                         _ => snap.done_bytes,
                                                     });
-                                                    let elapsed = started.elapsed().as_secs_f64().max(0.1);
-                                                    let phase_label = match snap.phase {
-                                                        DownloadPhase::Verifying => "SHA-256 doğrulanıyor…",
-                                                        DownloadPhase::Complete => "Tamamlandı",
-                                                        DownloadPhase::Failed => "Hata",
-                                                        DownloadPhase::Downloading => "İndiriliyor…",
-                                                    };
-                                                    let _ = out.send(Message::LocalDownloadProgress(ActiveLocalDownload {
-                                                        model_id: mid.clone(),
-                                                        name: name.clone(),
-                                                        phase_label: phase_label.to_string(),
-                                                        done_bytes: cur_bytes,
-                                                        total_bytes: total_all.max(cur_bytes),
-                                                        part_index: idx + 1,
-                                                        part_count,
-                                                        speed_mb_s: (cur_bytes as f64 / (1024.0 * 1024.0)) / elapsed,
-                                                    })).await;
+                                                    let force_first = !emitted_nonzero && cur_bytes > 0;
+                                                    if force_first || last_emit.elapsed() >= std::time::Duration::from_millis(200) {
+                                                        last_emit = std::time::Instant::now();
+                                                        if cur_bytes > 0 {
+                                                            emitted_nonzero = true;
+                                                        }
+                                                        let elapsed = started.elapsed().as_secs_f64().max(0.1);
+                                                        let phase_label = match snap.phase {
+                                                            DownloadPhase::Verifying => "SHA-256 doğrulanıyor…",
+                                                            DownloadPhase::Complete => "Tamamlandı",
+                                                            DownloadPhase::Failed => "Hata",
+                                                            DownloadPhase::Downloading if cur_bytes == 0 => "Bağlanılıyor…",
+                                                            DownloadPhase::Downloading => "İndiriliyor…",
+                                                        };
+                                                        let _ = out.send(Message::LocalDownloadProgress(ActiveLocalDownload {
+                                                            model_id: mid.clone(),
+                                                            name: name.clone(),
+                                                            phase_label: phase_label.to_string(),
+                                                            done_bytes: cur_bytes,
+                                                            total_bytes: total_all.max(cur_bytes),
+                                                            part_index: idx + 1,
+                                                            part_count,
+                                                            speed_mb_s: (cur_bytes as f64 / (1024.0 * 1024.0)) / elapsed,
+                                                        })).await;
+                                                    }
                                                 }
                                             }
                                         }

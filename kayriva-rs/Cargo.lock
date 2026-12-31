@@ -2232,7 +2232,7 @@ dependencies = [
 
 [[package]]
 name = "kayriva-core"
-version = "2.0.0-beta.6"
+version = "2.0.0-beta.7"
 dependencies = [
  "flate2",
  "futures-util",
@@ -2249,7 +2249,7 @@ dependencies = [
 
 [[package]]
 name = "kayriva-desktop"
-version = "2.0.0-beta.6"
+version = "2.0.0-beta.7"
 dependencies = [
  "iced",
  "kayriva-core",
@@ -2261,7 +2261,7 @@ dependencies = [
 
 [[package]]
 name = "kayriva-remote-agent"
-version = "2.0.0-beta.6"
+version = "2.0.0-beta.7"
 dependencies = [
  "axum",
  "bytes",

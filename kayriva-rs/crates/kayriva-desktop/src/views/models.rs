@@ -442,7 +442,7 @@ pub fn view_models_page(app: &KayrivaApp) -> Element<'_, Message> {
         );
     }
 
-    if !app.remote_status_note.is_empty() {
+    if app.local_download.is_none() && !app.remote_status_note.is_empty() {
         content = content.push(
             container(
                 row![

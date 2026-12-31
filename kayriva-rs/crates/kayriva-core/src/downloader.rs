@@ -70,11 +70,19 @@ pub async fn download_parallel(
 
     let mut total_size = spec.expected_size;
     let mut supports_range = false;
-    if let Ok(head) = apply_auth(client.head(&spec.url), spec.bearer_token.as_deref())
-        .send()
-        .await
+    let mut effective_url = spec.url.clone();
+    if let Ok(head) = apply_auth(
+        client
+            .head(&spec.url)
+            .timeout(std::time::Duration::from_secs(15))
+            .header("User-Agent", "Kayriva/2.0"),
+        spec.bearer_token.as_deref(),
+    )
+    .send()
+    .await
     {
         if head.status().is_success() {
+            effective_url = head.url().to_string();
             supports_range = head
                 .headers()
                 .get(reqwest::header::ACCEPT_RANGES)
@@ -106,12 +114,23 @@ pub async fn download_parallel(
             .truncate(true)
             .open(&partial)
             .await?;
+        #[cfg(not(target_os = "windows"))]
         f.set_len(total_size).await?;
         drop(f);
+
+        struct AbortOnDrop(Vec<tokio::task::AbortHandle>);
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                for h in &self.0 {
+                    h.abort();
+                }
+            }
+        }
 
         let done = Arc::new(AtomicU64::new(0));
         let span = total_size.div_ceil(streams as u64);
         let mut handles = Vec::with_capacity(streams);
+        let mut aborts = Vec::with_capacity(streams);
         for part in 0..streams {
             let start = part as u64 * span;
             if start >= total_size {
@@ -119,15 +138,18 @@ pub async fn download_parallel(
             }
             let end = (start + span - 1).min(total_size - 1);
             let client = client.clone();
-            let url = spec.url.clone();
+            let url = effective_url.clone();
             let path = partial.clone();
             let token = spec.bearer_token.clone();
             let done = done.clone();
             let tx = progress.clone();
-            handles.push(tokio::spawn(async move {
+            let jh = tokio::spawn(async move {
                 fetch_range_part(client, url, path, part, start, end, total_size, token, done, tx).await
-            }));
+            });
+            aborts.push(jh.abort_handle());
+            handles.push(jh);
         }
+        let guard = AbortOnDrop(aborts);
         let mut total_written = 0u64;
         for h in handles {
             total_written += h.await.map_err(|e| DownloadError::PartFailed {
@@ -136,6 +158,7 @@ pub async fn download_parallel(
                 reason: e.to_string(),
             })??;
         }
+        std::mem::forget(guard);
         if total_written != total_size {
             let _ = tokio::fs::remove_file(&partial).await;
             return Err(DownloadError::Incomplete {
@@ -144,7 +167,12 @@ pub async fn download_parallel(
             });
         }
     } else {
-        let mut req = apply_auth(client.get(&spec.url), spec.bearer_token.as_deref()).send().await?;
+        let mut req = apply_auth(
+            client.get(&effective_url).header("User-Agent", "Kayriva/2.0"),
+            spec.bearer_token.as_deref(),
+        )
+        .send()
+        .await?;
         req = req.error_for_status()?;
         let mut out = tokio::fs::File::create(&partial).await?;
         let mut stream = req.bytes_stream();
@@ -214,7 +242,11 @@ async fn fetch_range_part(
     let mut file = tokio::fs::OpenOptions::new().write(true).open(&path).await?;
     while pos < expected_end {
         let range_hdr = format!("bytes={pos}-{end}");
-        let req = apply_auth(client.get(&url), token.as_deref()).header(reqwest::header::RANGE, range_hdr);
+        let req = apply_auth(
+            client.get(&url).header("User-Agent", "Kayriva/2.0"),
+            token.as_deref(),
+        )
+        .header(reqwest::header::RANGE, range_hdr);
         match req.send().await {
             Ok(resp) if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT => {
                 if let Some(cr) = resp
